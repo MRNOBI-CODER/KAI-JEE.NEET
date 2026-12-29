@@ -146,7 +146,7 @@ def _gc_setup_text(cfg: dict[str, Any]) -> str:
         f"<b>{sc('KAI • GROUP CONFIGURATION PANEL')}</b>\n"
         f"──────────────────────\n"
         f"• <b>Exam Mode:</b> {mode_label}\n"
-        f"• <b>Auto Quiz Polls:</b> {auto_state} ({cfg.get('subject', 'ALL')} · every {cfg.get('interval_minutes', 15)}m · {cfg.get('poll_timer', 45)}s timer)\n"
+        f"• <b>Auto Quiz Polls:</b> {auto_state} ({cfg.get('subject', 'ALL')} · every {cfg.get('interval_minutes', 60)}m · {'No Timer (Open)' if int(cfg.get('poll_timer') or 0) <= 0 else str(cfg.get('poll_timer')) + 's timer'})\n"
         f"• <b>Live Poll Reactions (+4 / -1):</b> {react_state}\n"
         f"• <b>Reaction Stickers & GIFs:</b> {media_state}\n"
         f"• <b>GC Chat & Photo/Reply Doubts:</b> {chat_state}\n"
@@ -197,6 +197,13 @@ def _gc_setup_keyboard(cfg: dict[str, Any]) -> InlineKeyboardMarkup:
                     sc(f"GC Doubts: {'ON' if chat_on else 'OFF'}"),
                     callback_data="gcset:toggle:chat",
                     style="success" if chat_on else None,
+                ),
+            ],
+            [
+                styled_btn(
+                    sc(f"Timer: {'OFF (Open)' if int(cfg.get('poll_timer') or 0) <= 0 else str(cfg.get('poll_timer')) + 's'}"),
+                    callback_data="gcset:cycle:timer",
+                    style="danger" if int(cfg.get("poll_timer") or 0) <= 0 else "primary",
                 ),
             ],
             [styled_btn(sc("Send Test Poll Now"), callback_data="gcset:testpoll", style="primary")],
@@ -1023,10 +1030,15 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
                 cfg = db.configure_auto_quiz(chat.id, natural_chat_enabled=not bool(cfg.get("natural_chat_enabled", 1)))
         elif parts[1] == "cycle":
             if parts[2] == "interval":
-                order = [5, 10, 15, 30, 60]
-                cur = int(cfg.get("interval_minutes") or 15)
-                nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 15
+                order = [5, 10, 15, 30, 45, 60]
+                cur = int(cfg.get("interval_minutes") or 60)
+                nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 60
                 cfg = db.configure_auto_quiz(chat.id, interval_minutes=nxt)
+            elif parts[2] == "timer":
+                t_order = [0, 30, 45, 60, 90]
+                cur_t = int(cfg.get("poll_timer") or 0)
+                nxt_t = t_order[(t_order.index(cur_t) + 1) % len(t_order)] if cur_t in t_order else 0
+                cfg = db.configure_auto_quiz(chat.id, poll_timer=nxt_t)
             elif parts[2] == "subject":
                 order = ["ALL", "Biology", "Chemistry", "Physics", "Mathematics"]
                 cur = cfg.get("subject") or "ALL"
