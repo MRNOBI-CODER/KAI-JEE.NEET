@@ -91,8 +91,48 @@ async def _post_shutdown(application: Application) -> None:
 
 
 async def _sticker_or_gif_router(update: Update, context) -> None:
-    await handle_owner_input(update, context)
+    if await handle_owner_input(update, context):
+        return
+    msg = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if not msg or not chat or not user:
+        return
+    from database import db
+    from intent_router import can_send_sticker_reply, detect_sticker_mood, get_sticker_reply
+    from roast_engine import send_mood_sticker
 
+    db.touch_user_activity(user.id, chat.id)
+    if chat.type in ("group", "supergroup"):
+        cfg = db.get_chat(chat.id) or {}
+        if not cfg.get("natural_chat_enabled", 1):
+            return
+        replied = msg.reply_to_message
+        is_reply_to_bot = bool(replied and replied.from_user and replied.from_user.id == context.bot.id)
+        if not is_reply_to_bot and not can_send_sticker_reply(chat.id, cooldown_sec=60):
+            return
+
+    emoji = msg.sticker.emoji if msg.sticker else None
+    set_name = msg.sticker.set_name if msg.sticker else None
+    mood = detect_sticker_mood(emoji)
+    auto_del = (db.get_chat(chat.id) or {}).get("auto_delete_sec", 90) if chat.type in ("group", "supergroup") else 0
+
+    sent = await send_mood_sticker(
+        bot=context.bot,
+        chat_id=chat.id,
+        mood=mood,
+        reply_to_message_id=msg.message_id,
+        force=False,
+        cooldown_sec=50,
+        auto_delete_sec=auto_del,
+        fallback_set_name=set_name,
+        match_emoji=emoji,
+    )
+    if not sent:
+        try:
+            await msg.reply_text(get_sticker_reply(emoji))
+        except Exception:
+            pass
 
 def main() -> None:
     if not config.BOT_TOKEN:
