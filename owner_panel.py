@@ -233,39 +233,6 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
 
-    if action == "sb_import_pack":
-        pack_ref = msg.sticker.set_name if (msg.sticker and msg.sticker.set_name) else text
-        if not pack_ref:
-            await msg.reply_text("Send a sticker that belongs to a pack, or paste a valid pack name/link.")
-            return True
-        wait = await msg.reply_text(f"Inspecting stickers in <code>{esc(pack_ref)}</code> with Vision...", parse_mode=ParseMode.HTML)
-        try:
-            saved, scanned, skipped = await import_sticker_pack(context.bot, pack_ref, max_stickers=30)
-            await wait.edit_text(
-                f"<b>Pack Curated</b>\n"
-                f"• Saved for KAI: <b>{saved}</b> / {scanned}\n"
-                f"• Skipped (junk/duplicate/off-vibe): <b>{skipped}</b>\n"
-                f"• Total Sticker Bank: <b>{len(db.get_sticker_bank())}</b>",
-                parse_mode=ParseMode.HTML,
-            )
-        except Exception as exc:
-            await wait.edit_text(f"Pack import failed: <code>{esc(str(exc)[:180])}</code>", parse_mode=ParseMode.HTML)
-        return True
-
-    if action == "sb_add_single":
-        if not msg.sticker:
-            await msg.reply_text("Please send a valid Telegram Sticker.")
-            return True
-        ok, desc = await learn_single_sticker(context.bot, msg.sticker, source="manual", force_save=True)
-        if ok:
-            await msg.reply_text(
-                f"Sticker saved to KAI Bank (total: <b>{len(db.get_sticker_bank())}</b>).\n<i>Tag: {esc(desc)}</i>",
-                parse_mode=ParseMode.HTML,
-            )
-        else:
-            await msg.reply_text(f"Not saved: <code>{esc(desc)}</code>", parse_mode=ParseMode.HTML)
-        return True
-
     if action.startswith("mood_add:"):
         mood_key = action.split(":", 1)[1]
         _OWNER_INPUT_STATE[user.id] = f"mood_add:{mood_key}"
@@ -446,6 +413,39 @@ async def handle_owner_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     action = _OWNER_INPUT_STATE.pop(user.id)
     text = (msg.text or "").strip()
+
+    if action == "sb_import_pack":
+        pack_ref = msg.sticker.set_name if (msg.sticker and msg.sticker.set_name) else text
+        if not pack_ref:
+            await msg.reply_text("Send a sticker that belongs to a pack, or paste a valid pack name/link.")
+            return True
+        wait = await msg.reply_text(f"Inspecting stickers in <code>{esc(pack_ref)}</code> with Vision...", parse_mode=ParseMode.HTML)
+        try:
+            saved, scanned, skipped = await import_sticker_pack(context.bot, pack_ref, max_stickers=30)
+            await wait.edit_text(
+                f"<b>Pack Curated</b>\n"
+                f"• Saved for KAI: <b>{saved}</b> / {scanned}\n"
+                f"• Skipped (junk/duplicate/off-vibe): <b>{skipped}</b>\n"
+                f"• Total Sticker Bank: <b>{len(db.get_sticker_bank())}</b>",
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception as exc:
+            await wait.edit_text(f"Pack import failed: <code>{esc(str(exc)[:180])}</code>", parse_mode=ParseMode.HTML)
+        return True
+
+    if action == "sb_add_single":
+        if not msg.sticker:
+            await msg.reply_text("Please send a valid Telegram Sticker.")
+            return True
+        ok, desc = await learn_single_sticker(context.bot, msg.sticker, source="manual", force_save=True)
+        if ok:
+            await msg.reply_text(
+                f"Sticker saved to KAI Bank (total: <b>{len(db.get_sticker_bank())}</b>).\n<i>Tag: {esc(desc)}</i>",
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            await msg.reply_text(f"Not saved: <code>{esc(desc)}</code>", parse_mode=ParseMode.HTML)
+        return True
 
     if action == "set_fsub":
         db.set_setting("force_sub", text)
