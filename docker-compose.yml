@@ -1,0 +1,12 @@
+services:
+  kai-bot:
+    build: .
+    container_name: kai-neet-jee-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/app/data
+      - ./dataset:/app/dataset

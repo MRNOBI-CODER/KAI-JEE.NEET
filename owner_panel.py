@@ -1,0 +1,304 @@
+"""Strictly Owner-Only Stealth Control Center (/owner) for KAI — Clean English + Small-Caps + Bot API 9.4."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from telegram import InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
+from telegram.error import Forbidden, TelegramError
+from telegram.ext import ContextTypes
+
+import config
+from database import db
+from question_engine import engine
+from ui_helpers import esc, sc, styled_btn
+
+logger = logging.getLogger(__name__)
+
+_OWNER_INPUT_STATE: dict[int, str] = {}
+
+
+def _owner_keyboard() -> InlineKeyboardMarkup:
+    maint = "ON" if db.is_maintenance() else "OFF"
+    return InlineKeyboardMarkup(
+        [
+            [
+                styled_btn(sc("Telemetry"), callback_data="own:stats", style="primary"),
+                styled_btn(sc(f"Maintenance: {maint}"), callback_data="own:toggle_maint", style="danger" if maint == "ON" else None),
+            ],
+            [
+                styled_btn(sc("Set Force-Sub"), callback_data="own:set_fsub"),
+                styled_btn(sc("Clear Force-Sub"), callback_data="own:clear_fsub", style="danger"),
+            ],
+            [
+                styled_btn(sc("Start Media"), callback_data="own:set_start_pic"),
+                styled_btn(sc("Ping Media"), callback_data="own:set_ping_pic"),
+            ],
+            [
+                styled_btn(sc("Set Logger ID"), callback_data="own:set_logger"),
+                styled_btn(sc("Sudo Admins"), callback_data="own:sudo_list"),
+            ],
+            [
+                styled_btn(sc("Add +4 Sticker/GIF"), callback_data="own:add_media_right", style="success"),
+                styled_btn(sc("Add -1 Sticker/GIF"), callback_data="own:add_media_wrong", style="danger"),
+            ],
+            [
+                styled_btn(sc("Broadcast Users"), callback_data="own:bcast_users", style="primary"),
+                styled_btn(sc("Broadcast Groups"), callback_data="own:bcast_chats", style="primary"),
+            ],
+            [
+                styled_btn(sc("Quiz Pack Import"), callback_data="own:import_help", style="success"),
+                styled_btn(sc("Backup Database"), callback_data="own:backup_db"),
+            ],
+            [styled_btn(sc("Close Panel"), callback_data="own:close", style="danger")],
+        ]
+    )
+
+
+def _owner_header() -> str:
+    stats = db.get_bot_stats()
+    qc = engine.get_counts()
+    mongo_status = "Connected" if stats.get("mongo_active") else "SQLite Local"
+    return (
+        f"<b>{sc(db.get_bot_name())} • {sc('OWNER CONTROL CENTER')}</b>\n"
+        f"──────────────────────\n"
+        f"<b>Users:</b> {stats['users']}  |  <b>Groups:</b> {stats['chats']} (Auto: {stats['auto_chats']})\n"
+        f"<b>Question Bank:</b> {qc['Total']} "
+        f"(Bio {qc['Biology']} · Chem {qc['Chemistry']} · Phy {qc['Physics']} · Maths {qc['Mathematics']})\n"
+        f"<b>Memory Engine:</b> {mongo_status}\n"
+        f"<b>Force-Sub:</b> <code>{esc(db.get_force_sub() or 'OFF')}</code>\n"
+        f"<b>Logger ID:</b> <code>{db.get_logger_id() or 'OFF'}</code>\n"
+        f"<b>Maintenance:</b> {'ACTIVE' if db.is_maintenance() else 'OFF'}\n"
+        f"──────────────────────"
+    )
+
+
+async def owner_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Strictly Owner/Sudo stealth command: completely silent for non-authorized users."""
+    user = update.effective_user
+    if not user or not db.is_sudo(user.id):
+        return  # Stealth: zero response for unauthorized users
+    await update.effective_message.reply_text(
+        _owner_header(),
+        parse_mode=ParseMode.HTML,
+        reply_markup=_owner_keyboard(),
+    )
+
+
+async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    user = update.effective_user
+    if not query or not user or not db.is_sudo(user.id):
+        if query:
+            await query.answer()
+        return
+
+    await query.answer()
+    action = query.data.split(":", 1)[1]
+
+    if action == "close":
+        _OWNER_INPUT_STATE.pop(user.id, None)
+        try:
+            await query.message.delete()
+        except TelegramError:
+            pass
+        return
+
+    if action == "stats":
+        stats = db.get_bot_stats()
+        qc = engine.get_counts()
+        text = (
+            f"<b>{sc('SYSTEM TELEMETRY')}</b>\n"
+            f"──────────────────────\n"
+            f"• Total Aspirants: <b>{stats['users']}</b>\n"
+            f"• Registered Groups: <b>{stats['chats']}</b> (Auto Active: <b>{stats['auto_chats']}</b>)\n"
+            f"• Polls Dispatched: <b>{stats['polls']}</b>\n"
+            f"• Poll Responses: <b>{stats['answers']}</b>\n"
+            f"• Mock Tests Completed: <b>{stats['mocks']}</b>\n"
+            f"• Question Bank: <b>{qc['Total']}</b> (Custom: <b>{stats['custom_questions']}</b>)\n"
+            f"• Reaction Pools: +4 Stickers/GIFs ({len(db.get_media_pool('stickers_right')) + len(db.get_media_pool('gifs_right'))}) | "
+            f"-1 ({len(db.get_media_pool('stickers_wrong')) + len(db.get_media_pool('gifs_wrong'))})"
+        )
+        await query.message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        return
+
+    if action == "toggle_maint":
+        db.set_setting("maintenance", "0" if db.is_maintenance() else "1")
+        await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        return
+
+    if action == "clear_fsub":
+        db.delete_setting("force_sub")
+        await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        return
+
+    if action == "sudo_list":
+        lines = "\n".join(f"• <code>{uid}</code>" for uid in db.list_sudos()) or "None"
+        await query.message.edit_text(
+            f"<b>{sc('SUDO ADMINISTRATORS')}</b>\n{lines}\n\n"
+            f"Manage via <code>/addsudo USER_ID</code> and <code>/delsudo USER_ID</code>.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=_owner_keyboard(),
+        )
+        return
+
+    if action == "import_help":
+        await query.message.edit_text(
+            f"<b>{sc('QUIZ PACK UPLOAD')}</b>\n\n"
+            "Send any <code>.json</code> or <code>.jsonl</code> dataset file in DM with caption "
+            "<code>/import</code> to merge questions live into KAI.\n\n"
+            "For the 20,195 PYQ archive, run <code>python3 scripts/import_neural_arun.py</code> on host.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=_owner_keyboard(),
+        )
+        return
+
+    if action == "backup_db":
+        if config.DB_PATH.exists():
+            await query.message.reply_document(
+                document=config.DB_PATH.open("rb"),
+                filename="kai_database_backup.db",
+                caption="Live SQLite Database Backup",
+            )
+        return
+
+    prompts = {
+        "set_fsub": "Send Force-Sub channel username (e.g. <code>@EGOxCORE</code>):",
+        "set_start_pic": "Send Start Photo or direct image URL (type <code>none</code> to clear):",
+        "set_ping_pic": "Send Ping Photo or direct image URL (type <code>none</code> to clear):",
+        "set_logger": "Send Logger Group/Channel numeric ID (e.g. <code>-1001234567890</code>):",
+        "add_media_right": "Send a Telegram Sticker or GIF to add to the <b>+4 Correct</b> reaction pool:",
+        "add_media_wrong": "Send a Telegram Sticker or GIF to add to the <b>-1 Wrong</b> reaction pool:",
+        "bcast_users": "Send the message you want to broadcast to all registered users:",
+        "bcast_chats": "Send the message you want to broadcast to all registered groups:",
+    }
+    if action in prompts:
+        _OWNER_INPUT_STATE[user.id] = action
+        await query.message.reply_text(
+            prompts[action] + "\n\n<i>Send /cancel to abort.</i>",
+            parse_mode=ParseMode.HTML,
+        )
+
+
+async def handle_owner_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    user = update.effective_user
+    msg = update.effective_message
+    if not user or not msg or user.id not in _OWNER_INPUT_STATE:
+        return False
+
+    if msg.text and msg.text.strip().lower() == "/cancel":
+        _OWNER_INPUT_STATE.pop(user.id, None)
+        await msg.reply_text("Action cancelled.")
+        return True
+
+    action = _OWNER_INPUT_STATE.pop(user.id)
+    text = (msg.text or "").strip()
+
+    if action == "set_fsub":
+        db.set_setting("force_sub", text)
+        await msg.reply_text(f"Force-Sub channel updated: <code>{esc(text)}</code>", parse_mode=ParseMode.HTML)
+        return True
+
+    if action in ("set_start_pic", "set_ping_pic"):
+        key = "start_media" if action == "set_start_pic" else "ping_media"
+        if text.lower() == "none":
+            db.delete_setting(key)
+            await msg.reply_text(f"{key} cleared.")
+        elif msg.photo:
+            db.set_setting(key, msg.photo[-1].file_id)
+            await msg.reply_text(f"{key} updated (Telegram photo saved).")
+        else:
+            db.set_setting(key, text)
+            await msg.reply_text(f"{key} updated.")
+        return True
+
+    if action == "set_logger":
+        db.set_setting("logger_id", text)
+        await msg.reply_text(f"Logger ID set: <code>{esc(text)}</code>", parse_mode=ParseMode.HTML)
+        return True
+
+    if action in ("add_media_right", "add_media_wrong"):
+        suffix = "right" if action == "add_media_right" else "wrong"
+        if msg.sticker:
+            cnt = db.add_media_to_pool(f"stickers_{suffix}", msg.sticker.file_id)
+            await msg.reply_text(f"Sticker added to {suffix.upper()} pool (total: {cnt}).")
+        elif msg.animation:
+            cnt = db.add_media_to_pool(f"gifs_{suffix}", msg.animation.file_id)
+            await msg.reply_text(f"GIF added to {suffix.upper()} pool (total: {cnt}).")
+        else:
+            await msg.reply_text("Please send a valid Telegram Sticker or GIF.")
+        return True
+
+    if action in ("bcast_users", "bcast_chats"):
+        targets = db.get_all_user_ids() if action == "bcast_users" else db.get_all_chat_ids()
+        status_msg = await msg.reply_text(f"Broadcasting to {len(targets)} targets...")
+        sent = 0
+        failed = 0
+        for tid in targets:
+            try:
+                await msg.copy(chat_id=tid)
+                sent += 1
+            except (Forbidden, TelegramError):
+                failed += 1
+            await asyncio.sleep(0.05)
+        await status_msg.edit_text(
+            f"<b>Broadcast Complete</b>\nDelivered: <b>{sent}</b> | Failed: <b>{failed}</b>",
+            parse_mode=ParseMode.HTML,
+        )
+        return True
+
+    return False
+
+
+async def add_sudo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if not user or user.id not in config.OWNER_IDS:
+        return  # Stealth
+    if not context.args or not context.args[0].isdigit():
+        await update.effective_message.reply_text("Usage: <code>/addsudo USER_ID</code>", parse_mode=ParseMode.HTML)
+        return
+    uid = int(context.args[0])
+    db.add_sudo(uid)
+    await update.effective_message.reply_text(f"Added <code>{uid}</code> as Sudo Admin.", parse_mode=ParseMode.HTML)
+
+
+async def del_sudo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if not user or user.id not in config.OWNER_IDS:
+        return  # Stealth
+    if not context.args or not context.args[0].isdigit():
+        await update.effective_message.reply_text("Usage: <code>/delsudo USER_ID</code>", parse_mode=ParseMode.HTML)
+        return
+    uid = int(context.args[0])
+    db.remove_sudo(uid)
+    await update.effective_message.reply_text(f"Removed <code>{uid}</code> from Sudo Admins.", parse_mode=ParseMode.HTML)
+
+
+async def import_dataset_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    msg = update.effective_message
+    if not user or not msg or not msg.document or not db.is_sudo(user.id):
+        return
+    caption = (msg.caption or "").strip().lower()
+    if not caption.startswith("/import"):
+        return
+    fname = msg.document.file_name or "upload.json"
+    if not fname.lower().endswith((".json", ".jsonl")):
+        await msg.reply_text("Only .json and .jsonl dataset files are supported.")
+        return
+
+    wait = await msg.reply_text("Importing quiz pack...")
+    tg_file = await msg.document.get_file()
+    raw_bytes = await tg_file.download_as_bytearray()
+    try:
+        count = engine.import_payload(raw_bytes.decode("utf-8"), filename=fname, added_by=user.id)
+        qc = engine.get_counts()
+        await wait.edit_text(
+            f"<b>Import Complete</b>\n"
+            f"Processed: <b>{count}</b> questions from <code>{esc(fname)}</code>\n"
+            f"Total Bank Size: <b>{qc['Total']}</b>",
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as exc:
+        await wait.edit_text(f"Import failed: <code>{esc(str(exc))}</code>", parse_mode=ParseMode.HTML)

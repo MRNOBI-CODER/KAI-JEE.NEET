@@ -1,0 +1,1279 @@
+"""KAI Core Handlers — Clean Professional English UI + Real Human Hinglish KAI Companion."""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime
+from typing import Any
+
+from telegram import InlineKeyboardMarkup, Poll, Update, WebAppInfo
+from telegram.constants import ChatMemberStatus, ChatType, ParseMode
+from telegram.error import TelegramError
+from telegram.ext import ContextTypes
+
+import config
+from ai_engine import (
+    analyze_youtube_lecture,
+    diagnose_performance,
+    generate_ai_questions,
+    generate_group_entry_declaration,
+    kai_natural_chat,
+    solve_doubt,
+    solve_photo_doubt,
+    solve_video_doubt,
+    solve_voice_doubt,
+)
+from multimodal import extract_youtube_id, fetch_youtube_context
+from auto_quiz import send_quiz_poll_to_chat
+from database import db
+from owner_panel import handle_owner_input
+from pdf_report import generate_pdf_report
+from question_engine import engine, normalize_subject
+from roast_engine import send_gc_reaction
+from ui_helpers import accuracy_pct, esc, progress_bar, sc, styled_btn, truncate_poll_text
+
+logger = logging.getLogger(__name__)
+
+ACTIVE_MOCKS: dict[int, dict[str, Any]] = {}
+USER_COMBOS: dict[tuple[int, int], int] = {}
+USER_WRONG_STREAK: dict[tuple[int, int], int] = {}
+BOT_START_TS = time.time()
+_YT_QUIZ_CACHE: dict[str, dict[str, Any]] = {}
+
+
+async def _check_access(update: Update, context: ContextTypes.DEFAULT_TYPE, enforce_gc: bool = False) -> bool:
+    user = update.effective_user
+    msg = update.effective_message
+    if not user:
+        return True
+
+    if db.is_maintenance() and not db.is_sudo(user.id):
+        if msg:
+            await msg.reply_text("System maintenance is currently active. Please try again shortly.")
+        return False
+
+    fsub = db.get_force_sub()
+    is_private = update.effective_chat and update.effective_chat.type == ChatType.PRIVATE
+    if fsub and not db.is_sudo(user.id) and (is_private or enforce_gc):
+        try:
+            member = await context.bot.get_chat_member(chat_id=fsub, user_id=user.id)
+            if member.status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED):
+                raise PermissionError("Not joined")
+        except Exception:
+            join_url = f"https://t.me/{fsub.lstrip('@')}" if fsub.startswith("@") else config.SUPPORT_CHANNEL
+            kb = InlineKeyboardMarkup(
+                [
+                    [styled_btn(sc("Join Official Channel"), url=join_url, style="primary")],
+                    [styled_btn(sc("Verify Membership"), callback_data="menu:home", style="success")],
+                ]
+            )
+            if msg:
+                await msg.reply_text(
+                    f"<b>{sc('ACCESS REQUIRED')}</b>\n\n"
+                    "Join our official channel to unlock KAI quiz engines, daily standings, and diagnostic reports.",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=kb,
+                )
+            return False
+    return True
+
+
+def _home_text(user_row: dict[str, Any]) -> str:
+    qc = engine.get_counts()
+    stream = user_row.get("stream", "NEET")
+    xp = int(user_row.get("xp", 0))
+    streak = int(user_row.get("streak_days", 1))
+    return (
+        f"<b>{sc(db.get_bot_name())}</b>  ·  <code>{sc('NEET & JEE SMART COMPANION')}</code>\n"
+        f"──────────────────────\n"
+        f"<b>Aspirant:</b> {esc(user_row.get('full_name', 'Student'))}\n"
+        f"<b>Active Track:</b> {stream}  |  <b>Streak:</b> {streak}d\n"
+        f"<b>Standing:</b> {config.get_rank(xp)} (<code>{xp} XP</code>)\n\n"
+        f"<b>{sc('QUESTION BANK')}</b> — <b>{qc['Total']}</b> Verified MCQs\n"
+        f"Bio {qc['Biology']} · Chem {qc['Chemistry']} · Phy {qc['Physics']} · Maths {qc['Mathematics']}\n"
+        f"──────────────────────\n"
+        f"<i>Send a doubt, photo, or voice note anytime — or launch a timed NTA test below.</i>"
+    )
+
+
+def _home_keyboard(stream: str = "NEET") -> InlineKeyboardMarkup:
+    rows = [
+        [
+            styled_btn(sc("Instant Poll"), callback_data="act:quick_poll", style="primary"),
+            styled_btn(sc("NTA Mock Test"), callback_data="act:mock_menu", style="success"),
+        ],
+        [
+            styled_btn(sc("NEET Track"), callback_data="act:poll_neet"),
+            styled_btn(sc("JEE Track"), callback_data="act:poll_jee"),
+        ],
+        [
+            styled_btn(sc("Chapter Drill"), callback_data="act:chapters"),
+            styled_btn(sc("PYQ Archive"), callback_data="act:pyq_poll"),
+        ],
+        [
+            styled_btn(sc("Leaderboards"), callback_data="act:leaderboard"),
+            styled_btn(sc("Daily Top 50"), callback_data="act:dailytop"),
+        ],
+        [
+            styled_btn(sc(f"Track: {stream}"), callback_data="act:switch_stream"),
+            styled_btn(sc("Profile"), callback_data="act:profile"),
+        ],
+    ]
+    if config.WEBAPP_URL:
+        rows.append([styled_btn(sc("Open CBT Web Portal"), web_app=WebAppInfo(url=config.WEBAPP_URL), style="primary")])
+    rows.append(
+        [
+            styled_btn(sc("Group Setup Guide"), callback_data="act:auto_help"),
+            styled_btn(sc("Commands"), callback_data="act:help"),
+        ]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+# ---------- Sleek Admin-Only GC Setup Panel (MY_CHAT_MEMBER + /settings) ----------
+def _gc_setup_text(cfg: dict[str, Any]) -> str:
+    mode = cfg.get("stream", "BOTH")
+    mode_label = "NEET Only" if mode == "NEET" else ("JEE Only" if mode == "JEE" else "Both (Separate Tracks)")
+    auto_state = "ON" if cfg.get("auto_enabled") else "OFF"
+    react_state = "ON" if cfg.get("reactions_enabled", 1) else "OFF"
+    media_state = "ON" if cfg.get("media_reactions_enabled", 1) else "OFF"
+    chat_state = "ON" if cfg.get("natural_chat_enabled", 1) else "OFF"
+    return (
+        f"<b>{sc('KAI • GROUP CONFIGURATION PANEL')}</b>\n"
+        f"──────────────────────\n"
+        f"• <b>Exam Mode:</b> {mode_label}\n"
+        f"• <b>Auto Quiz Polls:</b> {auto_state} ({cfg.get('subject', 'ALL')} · every {cfg.get('interval_minutes', 15)}m · {cfg.get('poll_timer', 45)}s timer)\n"
+        f"• <b>Live Poll Reactions (+4 / -1):</b> {react_state}\n"
+        f"• <b>Reaction Stickers & GIFs:</b> {media_state}\n"
+        f"• <b>GC Chat & Photo/Reply Doubts:</b> {chat_state}\n"
+        f"──────────────────────\n"
+        f"<i>Group Admins can configure every module in one tap below.</i>"
+    )
+
+
+def _gc_setup_keyboard(cfg: dict[str, Any]) -> InlineKeyboardMarkup:
+    mode = cfg.get("stream", "BOTH")
+    auto_on = bool(cfg.get("auto_enabled"))
+    react_on = bool(cfg.get("reactions_enabled", 1))
+    media_on = bool(cfg.get("media_reactions_enabled", 1))
+    chat_on = bool(cfg.get("natural_chat_enabled", 1))
+    interval = int(cfg.get("interval_minutes") or 15)
+    subj = cfg.get("subject") or "ALL"
+
+    return InlineKeyboardMarkup(
+        [
+            [
+                styled_btn("🧬 NEET Only", callback_data="gcset:mode:NEET", style="success" if mode == "NEET" else None),
+                styled_btn("⚙️ JEE Only", callback_data="gcset:mode:JEE", style="primary" if mode == "JEE" else None),
+                styled_btn("🔥 Both", callback_data="gcset:mode:BOTH", style="primary" if mode == "BOTH" else None),
+            ],
+            [
+                styled_btn(
+                    sc(f"Auto Polls: {'ON' if auto_on else 'OFF'}"),
+                    callback_data="gcset:toggle:auto",
+                    style="success" if auto_on else "danger",
+                ),
+                styled_btn(sc(f"Interval: {interval}m"), callback_data="gcset:cycle:interval"),
+            ],
+            [
+                styled_btn(sc(f"Subject: {subj}"), callback_data="gcset:cycle:subject"),
+                styled_btn(
+                    sc(f"Reactions: {'ON' if react_on else 'OFF'}"),
+                    callback_data="gcset:toggle:reactions",
+                    style="success" if react_on else "danger",
+                ),
+            ],
+            [
+                styled_btn(
+                    sc(f"Stickers/GIFs: {'ON' if media_on else 'OFF'}"),
+                    callback_data="gcset:toggle:media",
+                    style="success" if media_on else None,
+                ),
+                styled_btn(
+                    sc(f"GC Doubts: {'ON' if chat_on else 'OFF'}"),
+                    callback_data="gcset:toggle:chat",
+                    style="success" if chat_on else None,
+                ),
+            ],
+            [styled_btn(sc("Send Test Poll Now"), callback_data="gcset:testpoll", style="primary")],
+        ]
+    )
+
+
+async def _is_group_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    chat = update.effective_chat
+    user = update.effective_user
+    if not chat or not user:
+        return False
+    if chat.type == ChatType.PRIVATE or db.is_sudo(user.id):
+        return True
+    try:
+        member = await context.bot.get_chat_member(chat.id, user.id)
+        return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+    except TelegramError:
+        return False
+
+
+async def bot_added_to_group_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Automatically post the Admin-Only Interactive Setup Card when KAI is added to any GC."""
+    my_member = update.my_chat_member
+    if not my_member or not my_member.chat:
+        return
+    chat = my_member.chat
+    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        return
+    old_status = my_member.old_chat_member.status
+    new_status = my_member.new_chat_member.status
+    if old_status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED) and new_status in (
+        ChatMemberStatus.MEMBER,
+        ChatMemberStatus.ADMINISTRATOR,
+    ):
+        cfg = db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
+        declaration = await generate_group_entry_declaration(chat.title or "this group")
+        combined = f"{esc(declaration)}\n\n{_gc_setup_text(cfg)}"
+        try:
+            sent_msg = await context.bot.send_message(
+                chat_id=chat.id,
+                text=combined,
+                parse_mode=ParseMode.HTML,
+                reply_markup=_gc_setup_keyboard(cfg),
+            )
+            try:
+                await context.bot.pin_chat_message(
+                    chat_id=chat.id,
+                    message_id=sent_msg.message_id,
+                    disable_notification=True,
+                )
+            except TelegramError:
+                pass  # Pin skipped gracefully if KAI isn't admin with pin rights yet
+        except TelegramError:
+            pass
+
+
+async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or chat.type == ChatType.PRIVATE:
+        await update.effective_message.reply_text("Use /settings inside a Group Chat to configure KAI.")
+        return
+    if not await _is_group_admin(update, context):
+        await update.effective_message.reply_text("Admin privileges required to modify group configuration.")
+        return
+    cfg = db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
+    await update.effective_message.reply_text(
+        _gc_setup_text(cfg),
+        parse_mode=ParseMode.HTML,
+        reply_markup=_gc_setup_keyboard(cfg),
+    )
+
+
+async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context):
+        return
+    user = update.effective_user
+    chat = update.effective_chat
+    if not user or not chat:
+        return
+    user_row = db.upsert_user(user.id, user.username or "", user.full_name)
+    if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
+
+    text = _home_text(user_row)
+    kb = _home_keyboard(user_row.get("stream", "NEET"))
+    start_media = db.get_start_media()
+    if start_media:
+        try:
+            await update.effective_message.reply_photo(
+                photo=start_media, caption=text, parse_mode=ParseMode.HTML, reply_markup=kb
+            )
+            return
+        except TelegramError:
+            pass
+    await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+async def ping_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    t0 = time.perf_counter()
+    msg = await update.effective_message.reply_text(f"<code>{sc('Checking latency...')}</code>", parse_mode=ParseMode.HTML)
+    ms = round((time.perf_counter() - t0) * 1000)
+    up_min = int((time.time() - BOT_START_TS) // 60)
+    qc = engine.get_counts()
+    text = (
+        f"<b>{sc('KAI • SYSTEM STATUS')}</b>\n"
+        f"──────────────────────\n"
+        f"• <b>Latency:</b> <code>{ms} ms</code>\n"
+        f"• <b>Uptime:</b> <code>{up_min} min</code>\n"
+        f"• <b>Bank:</b> <code>{qc['Total']} MCQs</code>"
+    )
+    ping_media = db.get_ping_media()
+    if ping_media:
+        try:
+            await msg.delete()
+            await update.effective_message.reply_photo(photo=ping_media, caption=text, parse_mode=ParseMode.HTML)
+            return
+        except TelegramError:
+            pass
+    await msg.edit_text(text, parse_mode=ParseMode.HTML)
+
+
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    text = (
+        f"<b>{sc('KAI • COMMAND DIRECTORY')}</b>\n"
+        f"──────────────────────\n"
+        "<b>Quiz & Mock Engines</b>\n"
+        "• <code>/neet [subject]</code> — Instant NEET Quiz Poll\n"
+        "• <code>/jee [subject]</code> — Instant JEE Quiz Poll\n"
+        "• <code>/quiz [subject]</code> — Active Track Quiz Poll\n"
+        "• <code>/pyq [subject]</code> — Verified PYQ Archive Poll\n"
+        "• <code>/mock [subject] [count]</code> — Timed NTA (+4/-1) Mock + PDF\n"
+        "• <code>/chapter</code> · <code>/report</code> · <code>/bookmarks</code>\n\n"
+        "<b>AI Mentor & Multimodal Doubts</b>\n"
+        "• <code>/ask &lt;doubt&gt;</code> — Crisp concept + fastest exam trick\n"
+        "• <code>/genquiz &lt;subject&gt; &lt;topic&gt;</code> — Generate fresh NTA polls\n"
+        "• <code>/yt &lt;youtube_url&gt;</code> — Lecture Notes + 1-Tap Quiz Polls\n"
+        "• Send any <b>Photo</b>, <b>Voice Note</b>, <b>Video Clip</b>, or reply to a poll with <i>'samjha de'</i>\n\n"
+        "<b>Group Automation & Standings</b>\n"
+        "• <code>/settings</code> — Admin Interactive GC Setup Panel\n"
+        "• <code>/autoquiz [min] [NEET|JEE|BOTH] [subject]</code> · <code>/stopquiz</code>\n"
+        "• <code>/leaderboard</code> — Separate NEET / JEE Group Standings\n"
+        "• <code>/dailytop</code> — Daily Universal Top 50 (Last 24h)\n"
+        "• <code>/profile</code> · <code>/ping</code>"
+    )
+    await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML)
+
+
+async def _dispatch_track_poll(update: Update, context: ContextTypes.DEFAULT_TYPE, forced_track: str | None = None, pyq_only: bool = False) -> None:
+    if not await _check_access(update, context):
+        return
+    user = update.effective_user
+    chat = update.effective_chat
+    if not user or not chat:
+        return
+    user_row = db.upsert_user(user.id, user.username or "", user.full_name)
+    if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
+        db.wake_sleeping_chat(chat.id)
+
+    subject = normalize_subject(context.args[0], fallback="ALL") if context.args else "ALL"
+    stream = forced_track or user_row.get("stream", "BOTH")
+    series = ""
+    if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        cfg = db.get_chat(chat.id) or {}
+        series = f"{int(cfg.get('session_current') or 0) + 1}/{int(cfg.get('session_target') or 25)}"
+
+    sent = await send_quiz_poll_to_chat(
+        bot=context.bot,
+        chat_id=chat.id,
+        stream=stream,
+        subject=subject,
+        pyq_only=pyq_only,
+        series_tag=series,
+    )
+    if sent and chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        db.mark_chat_poll_sent(chat.id)
+    elif not sent:
+        await update.effective_message.reply_text("No matching questions found for this filter.")
+
+
+async def quiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _dispatch_track_poll(update, context)
+
+
+async def neet_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _dispatch_track_poll(update, context, forced_track="NEET")
+
+
+async def jee_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _dispatch_track_poll(update, context, forced_track="JEE")
+
+
+async def pyq_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _dispatch_track_poll(update, context, pyq_only=True)
+
+
+# ---------- Interactive Timed Mock Test Engine (+4 / -1) ----------
+async def _start_mock_session(target_msg, user_id: int, stream: str, subject: str = "ALL", chapter: str | None = None, count: int = 10) -> None:
+    qs = engine.sample(count=count, stream=stream, subject=subject, chapter=chapter)
+    if not qs:
+        await target_msg.reply_text("No questions found for the selected filter.")
+        return
+    ACTIVE_MOCKS[user_id] = {
+        "stream": stream,
+        "subject": subject,
+        "chapter": chapter or "Mixed NCERT",
+        "questions": qs,
+        "index": 0,
+        "started_at": time.time(),
+        "results": [],
+    }
+    await _render_mock_question(target_msg, user_id, edit=False)
+
+
+async def _render_mock_question(target_msg, user_id: int, edit: bool = True) -> None:
+    session = ACTIVE_MOCKS.get(user_id)
+    if not session:
+        return
+    idx = session["index"]
+    qs = session["questions"]
+    if idx >= len(qs):
+        await _finish_mock_session(target_msg, user_id)
+        return
+
+    q = qs[idx]
+    total = len(qs)
+    year_tag = f" · {esc(q['year'])}" if q.get("year") else ""
+    bar = progress_bar(idx + 1, total)
+    opts_text = "\n".join(f"<b>{chr(65 + i)})</b> {esc(opt)}" for i, opt in enumerate(q["options"][:4]))
+    text = (
+        f"<b>{sc('NTA MOCK TEST')} ({session['stream']})</b>  <code>{idx + 1}/{total}</code>\n"
+        f"{bar}\n"
+        f"<b>{esc(q['subject'])}</b> — {esc(q['chapter'])}{year_tag}\n"
+        f"──────────────────────\n"
+        f"<b>Q{idx + 1}.</b> {esc(q['question'])}\n\n"
+        f"{opts_text}\n"
+        f"──────────────────────\n"
+        f"<i>Scoring: +4 Correct · -1 Wrong · 0 Skip</i>"
+    )
+    kb = InlineKeyboardMarkup(
+        [
+            [
+                styled_btn("A", callback_data="mock:ans:0", style="primary"),
+                styled_btn("B", callback_data="mock:ans:1", style="primary"),
+                styled_btn("C", callback_data="mock:ans:2", style="primary"),
+                styled_btn("D", callback_data="mock:ans:3", style="primary"),
+            ],
+            [
+                styled_btn(sc("Skip (0)"), callback_data="mock:skip"),
+                styled_btn(sc("Bookmark"), callback_data=f"bm:{q['id']}"),
+                styled_btn(sc("Submit"), callback_data="mock:finish", style="danger"),
+            ],
+        ]
+    )
+    if edit:
+        await target_msg.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    else:
+        await target_msg.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+async def _finish_mock_session(target_msg, user_id: int) -> None:
+    session = ACTIVE_MOCKS.pop(user_id, None)
+    if not session:
+        return
+    results = session["results"]
+    total_q = len(session["questions"])
+    correct = sum(1 for r in results if r["status"] == "correct")
+    wrong = sum(1 for r in results if r["status"] == "wrong")
+    skipped = total_q - correct - wrong
+    nta_score = correct * config.MARKS_CORRECT + wrong * config.MARKS_WRONG
+    max_score = total_q * config.MARKS_CORRECT
+    elapsed = int(time.time() - session["started_at"])
+    mins, secs = divmod(elapsed, 60)
+    acc = accuracy_pct(correct, correct + wrong)
+
+    missed = [r for r in results if r["status"] != "correct"]
+    await target_msg.edit_text(f"<code>{sc('Evaluating NTA Score & KAI Diagnosis...')}</code>", parse_mode=ParseMode.HTML)
+
+    ai_diag = await diagnose_performance(
+        stream=session["stream"], subject=session["subject"],
+        correct=correct, wrong=wrong, skipped=skipped, missed_items=missed,
+    )
+    db.save_mock_test(
+        user_id=user_id, stream=session["stream"], subject=session["subject"], chapter=session["chapter"],
+        total_questions=total_q, correct=correct, wrong=wrong, skipped=skipped,
+        time_taken_sec=elapsed, details=results, ai_diagnosis=ai_diag,
+    )
+    summary = (
+        f"<b>{sc('NTA MOCK TEST SUMMARY')}</b>\n"
+        f"──────────────────────\n"
+        f"<b>Score:</b> <code>{nta_score} / {max_score}</code>  |  <b>Accuracy:</b> {acc}%\n"
+        f"<b>Correct:</b> {correct} (+{correct * 4})  |  <b>Wrong:</b> {wrong} (-{wrong})  |  <b>Skipped:</b> {skipped}\n"
+        f"<b>Duration:</b> {mins}m {secs}s\n"
+        f"──────────────────────\n"
+        f"<b>{sc('KAI DIAGNOSTIC')}</b>\n{esc(ai_diag[:1200])}"
+    )
+    kb = InlineKeyboardMarkup(
+        [
+            [styled_btn(sc("Download PDF Report Card"), callback_data="act:pdf_report", style="success")],
+            [styled_btn(sc("New Mock Test"), callback_data="act:mock_menu", style="primary"), styled_btn(sc("Home"), callback_data="menu:home")],
+        ]
+    )
+    await target_msg.edit_text(summary, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+async def mock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context):
+        return
+    user = update.effective_user
+    if not user:
+        return
+    user_row = db.upsert_user(user.id, user.username or "", user.full_name)
+    subject = "ALL"
+    count = 10
+    for arg in context.args:
+        if arg.isdigit():
+            count = max(3, min(30, int(arg)))
+        else:
+            subject = normalize_subject(arg, fallback="ALL")
+    await _start_mock_session(update.effective_message, user.id, user_row.get("stream", "NEET"), subject=subject, count=count)
+
+
+async def report_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context):
+        return
+    user = update.effective_user
+    if not user:
+        return
+    latest = db.get_latest_mock_test(user.id)
+    if not latest:
+        await update.effective_message.reply_text("No completed mock tests found. Start one with /mock.")
+        return
+    wait = await update.effective_message.reply_text("Generating NTA PDF Report Card...")
+    pdf_path = generate_pdf_report(user.full_name, latest)
+    await update.effective_message.reply_document(
+        document=pdf_path.open("rb"),
+        filename=pdf_path.name,
+        caption=f"NTA Score Report — {latest['nta_score']}/{latest['max_score']} ({latest['subject']})",
+    )
+    await wait.delete()
+
+
+async def chapter_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context):
+        return
+    kb = InlineKeyboardMarkup(
+        [
+            [styled_btn(sc("Biology"), callback_data="chap_subj:Biology", style="success"), styled_btn(sc("Chemistry"), callback_data="chap_subj:Chemistry", style="primary")],
+            [styled_btn(sc("Physics"), callback_data="chap_subj:Physics", style="primary"), styled_btn(sc("Mathematics"), callback_data="chap_subj:Mathematics", style="success")],
+            [styled_btn(sc("Home"), callback_data="menu:home")],
+        ]
+    )
+    await update.effective_message.reply_text(f"<b>{sc('CHAPTER PRACTICE')}</b>\nSelect a subject:", parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+async def autoquiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context):
+        return
+    chat = update.effective_chat
+    if not chat or not await _is_group_admin(update, context):
+        await update.effective_message.reply_text("Group Admin privileges required.")
+        return
+
+    db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
+    interval = config.DEFAULT_AUTO_INTERVAL
+    stream = "BOTH"
+    subject = "ALL"
+    for arg in context.args:
+        up = arg.upper()
+        if arg.isdigit():
+            interval = max(1, min(1440, int(arg)))
+        elif up in ("NEET", "JEE", "BOTH"):
+            stream = up
+        else:
+            subject = normalize_subject(arg, fallback="ALL")
+
+    cfg = db.configure_auto_quiz(chat.id, enabled=True, stream=stream, subject=subject, interval_minutes=interval)
+    await update.effective_message.reply_text(
+        _gc_setup_text(cfg), parse_mode=ParseMode.HTML, reply_markup=_gc_setup_keyboard(cfg)
+    )
+    sent = await send_quiz_poll_to_chat(context.bot, chat.id, stream=cfg["stream"], subject=cfg["subject"], series_tag=f"1/{cfg['session_target']}")
+    if sent:
+        db.mark_chat_poll_sent(chat.id)
+
+
+async def stopquiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or not await _is_group_admin(update, context):
+        await update.effective_message.reply_text("Group Admin privileges required.")
+        return
+    db.configure_auto_quiz(chat.id, enabled=False)
+    await update.effective_message.reply_text("Auto-Quiz has been disabled for this group.")
+
+
+async def roast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or not await _is_group_admin(update, context):
+        await update.effective_message.reply_text("Group Admin privileges required.")
+        return
+    arg = (context.args[0].lower() if context.args else "").strip()
+    if arg in ("on", "savage"):
+        db.configure_auto_quiz(chat.id, reactions_enabled=True, roast_mode="savage")
+        await update.effective_message.reply_text("Live Poll Reactions: ON.")
+    elif arg == "off":
+        db.configure_auto_quiz(chat.id, reactions_enabled=False, roast_mode="off")
+        await update.effective_message.reply_text("Live Poll Reactions: OFF.")
+    else:
+        await update.effective_message.reply_text("Usage: <code>/roast on</code> or <code>/roast off</code>", parse_mode=ParseMode.HTML)
+
+
+async def autodelete_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or not await _is_group_admin(update, context):
+        await update.effective_message.reply_text("Group Admin privileges required.")
+        return
+    arg = (context.args[0].lower() if context.args else "").strip()
+    if arg in ("off", "0"):
+        db.update_chat_autodelete(chat.id, 0)
+        await update.effective_message.reply_text("Reaction Auto-Clean: OFF.")
+    elif arg.isdigit():
+        sec = max(15, min(600, int(arg)))
+        db.update_chat_autodelete(chat.id, sec)
+        await update.effective_message.reply_text(f"Reaction Auto-Clean set to {sec}s.")
+    else:
+        await update.effective_message.reply_text("Usage: <code>/autodelete 90</code> or <code>/autodelete off</code>", parse_mode=ParseMode.HTML)
+
+
+# ---------- AI Doubt Solver, Photo Doubt Solver & Voice Note Support ----------
+async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context):
+        return
+    doubt = " ".join(context.args).strip()
+    if not doubt:
+        await update.effective_message.reply_text("Usage: <code>/ask Difference between SN1 and SN2</code>", parse_mode=ParseMode.HTML)
+        return
+    user = update.effective_user
+    mem = db.get_student_memory_context(user.id) if user else None
+    wait = await update.effective_message.reply_text("Analyzing...")
+    ans = await solve_doubt(doubt, mem)
+    if user:
+        db.append_student_chat(user.id, "user", doubt)
+        db.append_student_chat(user.id, "kai", ans)
+    await wait.edit_text(esc(ans[:3800]), parse_mode=ParseMode.HTML)
+
+
+async def photo_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Solve uploaded NEET/JEE question photos in DM or in GCs where GC Doubts are ON."""
+    if await handle_owner_input(update, context):
+        return
+    msg = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+    if not msg or not msg.photo or not user or not chat:
+        return
+    if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        cfg = db.get_chat(chat.id) or {}
+        if not cfg.get("natural_chat_enabled", 1):
+            return
+        caption = (msg.caption or "").lower()
+        is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.is_bot)
+        if not (is_reply_to_bot or any(k in caption for k in ("kai", "solve", "samjha", "doubt", "ans", "explain"))):
+            return
+
+    if not await _check_access(update, context):
+        return
+    user_row = db.upsert_user(user.id, user.username or "", user.full_name)
+    wait = await msg.reply_text("Reading question image...")
+    tg_file = await msg.photo[-1].get_file()
+    img_bytes = bytes(await tg_file.download_as_bytearray())
+    ans = await solve_photo_doubt(img_bytes, caption=msg.caption or "", stream=user_row.get("stream", "NEET/JEE"))
+    await wait.edit_text(esc(ans[:3800]), parse_mode=ParseMode.HTML)
+
+
+async def voice_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Understand spoken Hinglish/English voice notes in DM or when replying to KAI in GC."""
+    msg = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+    if not msg or not msg.voice or not user or not chat:
+        return
+    if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        cfg = db.get_chat(chat.id) or {}
+        is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.is_bot)
+        if not (cfg.get("natural_chat_enabled", 1) and is_reply_to_bot):
+            return
+
+    if not await _check_access(update, context):
+        return
+    user_row = db.upsert_user(user.id, user.username or "", user.full_name)
+    wait = await msg.reply_text("Listening...")
+    tg_file = await msg.voice.get_file()
+    audio_bytes = bytes(await tg_file.download_as_bytearray())
+    ans = await solve_voice_doubt(audio_bytes, stream=user_row.get("stream", "NEET/JEE"))
+    await wait.edit_text(esc(ans[:3800]), parse_mode=ParseMode.HTML)
+
+
+async def video_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Watch short NEET/JEE lecture or doubt videos (<=18 MB) via Gemini multimodal video."""
+    msg = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+    if not msg or not msg.video or not user or not chat:
+        return
+    if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        cfg = db.get_chat(chat.id) or {}
+        if not cfg.get("natural_chat_enabled", 1):
+            return
+        caption = (msg.caption or "").lower()
+        is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.is_bot)
+        if not (is_reply_to_bot or any(k in caption for k in ("kai", "solve", "samjha", "explain", "doubt"))):
+            return
+
+    if not await _check_access(update, context):
+        return
+    if msg.video.file_size and msg.video.file_size > config.MAX_VIDEO_BYTES:
+        await msg.reply_text("Video exceeds the 18 MB analysis limit. Send a shorter clip or paste a YouTube link.")
+        return
+
+    user_row = db.upsert_user(user.id, user.username or "", user.full_name)
+    wait = await msg.reply_text("Analyzing video clip...")
+    tg_file = await msg.video.get_file()
+    vid_bytes = bytes(await tg_file.download_as_bytearray())
+    ans = await solve_video_doubt(vid_bytes, caption=msg.caption or "", stream=user_row.get("stream", "NEET/JEE"))
+    await wait.edit_text(esc(ans[:3800]), parse_mode=ParseMode.HTML)
+
+
+async def _run_youtube_analysis(msg, user, url_text: str) -> None:
+    user_row = db.upsert_user(user.id, user.username or "", user.full_name)
+    wait = await msg.reply_text("Extracting YouTube lecture & building NEET/JEE brief...")
+    yt_info = await fetch_youtube_context(url_text)
+    if not yt_info:
+        await wait.edit_text("Invalid YouTube link. Send a valid youtube.com or youtu.be URL.")
+        return
+    summary = await analyze_youtube_lecture(yt_info, stream=user_row.get("stream", "NEET/JEE"))
+    vid = yt_info["video_id"]
+    _YT_QUIZ_CACHE[vid] = {"title": yt_info["title"], "stream": user_row.get("stream", "NEET")}
+    kb = InlineKeyboardMarkup(
+        [[styled_btn(sc("Quiz Me On This Lecture (3 Polls)"), callback_data=f"ytquiz:{vid}", style="success")]]
+    )
+    out = (
+        f"<b>{sc('YOUTUBE LECTURE BRIEF')}</b>\n"
+        f"<b>{esc(yt_info['title'])}</b> · <i>{esc(yt_info['author'])}</i>\n"
+        f"──────────────────────\n"
+        f"{esc(summary[:3400])}"
+    )
+    await wait.edit_text(out, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+async def yt_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context):
+        return
+    user = update.effective_user
+    if not user:
+        return
+    url_text = " ".join(context.args).strip()
+    if not url_text and update.effective_message.reply_to_message:
+        url_text = update.effective_message.reply_to_message.text or ""
+    if not extract_youtube_id(url_text):
+        await update.effective_message.reply_text("Usage: <code>/yt https://youtu.be/VIDEO_ID</code>", parse_mode=ParseMode.HTML)
+        return
+    await _run_youtube_analysis(update.effective_message, user, url_text)
+
+
+async def genquiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context):
+        return
+    if len(context.args) < 2:
+        await update.effective_message.reply_text("Usage: <code>/genquiz Physics Rotational Motion</code>", parse_mode=ParseMode.HTML)
+        return
+    subject = normalize_subject(context.args[0], fallback="Physics")
+    topic = " ".join(context.args[1:]).strip()
+    exam = "NEET" if subject == "Biology" else ("JEE" if subject == "Mathematics" else "NEET/JEE")
+    wait = await update.effective_message.reply_text(f"Generating NTA {subject} questions on {esc(topic)}...", parse_mode=ParseMode.HTML)
+    qs = await generate_ai_questions(topic=topic, subject=subject, exam=exam, count=3)
+    if not qs:
+        await wait.edit_text("AI question generation unavailable. Configure GEMINI_API_KEY or GROQ_API_KEY.")
+        return
+    db.add_custom_questions(qs, added_by=update.effective_user.id if update.effective_user else 0)
+    engine.reload()
+    await wait.delete()
+    track = "JEE" if subject == "Mathematics" else "NEET"
+    for i, q in enumerate(qs, 1):
+        msg = await context.bot.send_poll(
+            chat_id=update.effective_chat.id,
+            question=truncate_poll_text(f"[{i}/{len(qs)}] {track} | {q['subject']} — {q['chapter']}\n{q['question']}", 295),
+            options=[truncate_poll_text(o, 95) for o in q["options"][:4]],
+            type=Poll.QUIZ,
+            correct_option_id=int(q["correct_index"]),
+            explanation=truncate_poll_text(q["explanation"], 195),
+            is_anonymous=False,
+            open_period=60,
+        )
+        if msg and msg.poll:
+            db.save_active_poll(msg.poll.id, update.effective_chat.id, q["id"], q["subject"], q["chapter"], q["correct_index"], exam_track=track, message_id=msg.message_id)
+
+
+# ---------- Separate NEET & JEE Leaderboards + Daily Universal Top 50 ----------
+def _format_daily_universal_text(track: str = "ALL") -> str:
+    rows = db.get_daily_universal_leaderboard(limit=50, track=track)
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    label = f"DAILY UNIVERSAL TOP 50 ({track})" if track != "ALL" else "DAILY UNIVERSAL TOP 50"
+    lines = [
+        f"<b>#{i}</b> {esc(r['full_name'][:24])} — <code>{r['nta_score']} pts</code> (+{r['correct_ans']}/-{r['wrong_ans']})"
+        for i, r in enumerate(rows, 1)
+    ]
+    return (
+        f"<b>{sc(label)}</b>\n"
+        f"<i>Window: Last 24 Hours · {today_str}</i>\n"
+        f"──────────────────────\n"
+        + ("\n".join(lines) if lines else "<i>No responses logged in the last 24 hours.</i>")
+    )
+
+
+def _format_group_leaderboard_text(chat_id: int, track: str = "ALL") -> str:
+    rows = db.get_chat_leaderboard(chat_id, limit=10, track=track)
+    title = f"GROUP STANDINGS • {track}" if track != "ALL" else "GROUP STANDINGS • ALL"
+    lines = []
+    for i, r in enumerate(rows, 1):
+        g_rank, d_rank = db.get_user_ranks(int(r["user_id"]))
+        lines.append(
+            f"<b>#{i}</b> {esc(r['full_name'])} — <code>{r['nta_score']} pts</code>\n"
+            f"   Correct: {r['correct_ans']} · Wrong: {r['wrong_ans']} · Global #{g_rank or '-'} · Daily #{d_rank or '-'}"
+        )
+    return (
+        f"<b>{sc(title)}</b>\n"
+        f"──────────────────────\n"
+        + ("\n".join(lines) if lines else "<i>No scores recorded on this track yet.</i>")
+    )
+
+
+def _lb_keyboard(is_group: bool) -> InlineKeyboardMarkup:
+    prefix = "gclb" if is_group else "glblb"
+    return InlineKeyboardMarkup(
+        [
+            [
+                styled_btn(sc("All"), callback_data=f"{prefix}:ALL", style="primary"),
+                styled_btn(sc("NEET"), callback_data=f"{prefix}:NEET", style="success"),
+                styled_btn(sc("JEE"), callback_data=f"{prefix}:JEE", style="primary"),
+            ],
+            [styled_btn(sc("Daily Universal Top 50"), callback_data="act:dailytop")],
+        ]
+    )
+
+
+async def dailytop_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context, enforce_gc=True):
+        return
+    track = context.args[0].upper() if context.args and context.args[0].upper() in ("NEET", "JEE") else "ALL"
+    await update.effective_message.reply_text(_format_daily_universal_text(track), parse_mode=ParseMode.HTML)
+
+
+async def leaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context, enforce_gc=True):
+        return
+    chat = update.effective_chat
+    if chat and chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await update.effective_message.reply_text(
+            _format_group_leaderboard_text(chat.id, "ALL"),
+            parse_mode=ParseMode.HTML,
+            reply_markup=_lb_keyboard(is_group=True),
+        )
+        return
+    rows = db.get_global_leaderboard(limit=10, track="ALL")
+    lines = [
+        f"<b>#{i}</b> {esc(r['full_name'])} [{r['stream']}] — <code>{r['xp']} XP</code> ({r['streak_days']}d)"
+        for i, r in enumerate(rows, 1)
+    ]
+    await update.effective_message.reply_text(
+        f"<b>{sc('GLOBAL STANDINGS')}</b>\n──────────────────────\n"
+        + ("\n".join(lines) if lines else "<i>No scores recorded yet.</i>"),
+        parse_mode=ParseMode.HTML,
+        reply_markup=_lb_keyboard(is_group=False),
+    )
+
+
+async def profile_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context):
+        return
+    user = update.effective_user
+    if not user:
+        return
+    mem = db.get_student_memory_context(user.id)
+    u = db.upsert_user(user.id, user.username or "", user.full_name)
+    g_rank, d_rank = db.get_user_ranks(user.id)
+    weak_str = ", ".join(mem["weak_chapters"]) or "None logged"
+    text = (
+        f"<b>{sc('ASPIRANT PROFILE')}</b>\n"
+        f"──────────────────────\n"
+        f"<b>Name:</b> {esc(u['full_name'])}\n"
+        f"<b>Track:</b> {u['stream']}  |  <b>Streak:</b> {u['streak_days']}d\n"
+        f"<b>Tier:</b> {config.get_rank(u['xp'])} (<code>{u['xp']} XP</code>)\n"
+        f"<b>Ranks:</b> Global #{g_rank or 'N/A'} · Daily #{d_rank or 'N/A'}\n"
+        f"<b>Accuracy:</b> {mem['accuracy']}% (+{u['correct_count']} / -{u['wrong_count']})\n"
+        f"<b>Weak Focus:</b> {esc(weak_str)}"
+    )
+    await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML)
+
+
+async def bookmarks_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context):
+        return
+    user = update.effective_user
+    if not user:
+        return
+    qids = db.get_bookmarks(user.id, limit=10)
+    if not qids:
+        await update.effective_message.reply_text("No bookmarked questions saved yet.")
+        return
+    lines = []
+    for i, qid in enumerate(qids, 1):
+        q = engine.get_by_id(qid)
+        if q:
+            lines.append(f"<b>{i}. [{q['subject']}]</b> {esc(q['question'][:110])}\n   <i>Ans: {esc(q['options'][q['correct_index']])}</i>")
+    await update.effective_message.reply_text(
+        f"<b>{sc('SAVED BOOKMARKS')}</b>\n──────────────────────\n" + "\n\n".join(lines),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+# ---------- Live Poll Answer Tracker + Dynamic KAI Hinglish Reactions ----------
+async def poll_answer_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    answer = update.poll_answer
+    if not answer or not answer.user:
+        return
+    u = answer.user
+    db.upsert_user(u.id, u.username or "", u.full_name)
+    recorded, is_correct, poll = db.record_poll_answer(answer.poll_id, u.id, list(answer.option_ids))
+    if not recorded or not poll:
+        return
+
+    chat_id = int(poll["chat_id"])
+    if chat_id < 0:
+        key = (chat_id, u.id)
+        if is_correct:
+            combo = USER_COMBOS.get(key, 0) + 1
+            USER_COMBOS[key] = combo
+            USER_WRONG_STREAK[key] = 0
+            if combo in (3, 5, 10):
+                db.add_user_score(u.id, True, xp_gain=combo * 5)
+            wrong_streak = 0
+        else:
+            combo = 0
+            USER_COMBOS[key] = 0
+            wrong_streak = USER_WRONG_STREAK.get(key, 0) + 1
+            USER_WRONG_STREAK[key] = wrong_streak
+
+        cfg = db.get_chat(chat_id) or {}
+        if cfg.get("reactions_enabled", 1):
+            await send_gc_reaction(
+                bot=context.bot,
+                chat_id=chat_id,
+                user_id=u.id,
+                full_name=u.full_name,
+                is_correct=is_correct,
+                subject=poll["subject"],
+                chapter=poll["chapter"],
+                combo=combo,
+                wrong_streak=wrong_streak,
+                media_enabled=bool(cfg.get("media_reactions_enabled", 1)),
+                auto_delete_sec=int(cfg.get("auto_delete_sec") if cfg.get("auto_delete_sec") is not None else 90),
+            )
+
+
+# ---------- Unified Callback Router ----------
+async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    user = update.effective_user
+    if not query or not user:
+        return
+    data = query.data or ""
+    user_row = db.upsert_user(user.id, user.username or "", user.full_name)
+
+    # Admin-Only Interactive GC Setup Panel Callbacks
+    if data.startswith("gcset:"):
+        chat = query.message.chat
+        if not await _is_group_admin(update, context):
+            await query.answer("Admin access required.", show_alert=True)
+            return
+        cfg = db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
+        parts = data.split(":")
+        if parts[1] == "mode":
+            cfg = db.configure_auto_quiz(chat.id, stream=parts[2])
+        elif parts[1] == "toggle":
+            target = parts[2]
+            if target == "auto":
+                cfg = db.configure_auto_quiz(chat.id, enabled=not bool(cfg.get("auto_enabled")))
+            elif target == "reactions":
+                cfg = db.configure_auto_quiz(chat.id, reactions_enabled=not bool(cfg.get("reactions_enabled", 1)))
+            elif target == "media":
+                cfg = db.configure_auto_quiz(chat.id, media_reactions_enabled=not bool(cfg.get("media_reactions_enabled", 1)))
+            elif target == "chat":
+                cfg = db.configure_auto_quiz(chat.id, natural_chat_enabled=not bool(cfg.get("natural_chat_enabled", 1)))
+        elif parts[1] == "cycle":
+            if parts[2] == "interval":
+                order = [5, 10, 15, 30, 60]
+                cur = int(cfg.get("interval_minutes") or 15)
+                nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 15
+                cfg = db.configure_auto_quiz(chat.id, interval_minutes=nxt)
+            elif parts[2] == "subject":
+                order = ["ALL", "Biology", "Chemistry", "Physics", "Mathematics"]
+                cur = cfg.get("subject") or "ALL"
+                nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "ALL"
+                cfg = db.configure_auto_quiz(chat.id, subject=nxt)
+        elif parts[1] == "testpoll":
+            await query.answer("Dispatching test poll...")
+            sent = await send_quiz_poll_to_chat(context.bot, chat.id, stream=cfg["stream"], subject=cfg["subject"], series_tag=f"1/{cfg['session_target']}")
+            if sent:
+                db.mark_chat_poll_sent(chat.id)
+            return
+        await query.answer("Configuration updated.")
+        await query.message.edit_text(_gc_setup_text(cfg), parse_mode=ParseMode.HTML, reply_markup=_gc_setup_keyboard(cfg))
+        return
+
+    # Separate NEET / JEE Leaderboard Switching
+    if data.startswith("gclb:"):
+        track = data.split(":", 1)[1]
+        await query.answer()
+        await query.message.edit_text(
+            _format_group_leaderboard_text(query.message.chat_id, track),
+            parse_mode=ParseMode.HTML,
+            reply_markup=_lb_keyboard(is_group=True),
+        )
+        return
+
+    if data.startswith("glblb:"):
+        track = data.split(":", 1)[1]
+        await query.answer()
+        rows = db.get_global_leaderboard(limit=10, track=track)
+        lines = [
+            f"<b>#{i}</b> {esc(r['full_name'])} — <code>{r['nta_score']} pts</code>"
+            for i, r in enumerate(rows, 1)
+        ]
+        await query.message.edit_text(
+            f"<b>{sc(f'GLOBAL STANDINGS • {track}')}</b>\n──────────────────────\n"
+            + ("\n".join(lines) if lines else "<i>No scores recorded on this track yet.</i>"),
+            parse_mode=ParseMode.HTML,
+            reply_markup=_lb_keyboard(is_group=False),
+        )
+        return
+
+    if data.startswith("ytquiz:"):
+        vid = data.split(":", 1)[1]
+        cached = _YT_QUIZ_CACHE.get(vid)
+        if not cached:
+            await query.answer("Lecture cache expired. Send the YouTube link again.", show_alert=True)
+            return
+        await query.answer("Generating 3 NTA Quiz Polls from lecture...")
+        topic = cached["title"][:120]
+        stream = cached.get("stream", "NEET")
+        subj = "Biology" if stream == "NEET" else "Physics"
+        qs = await generate_ai_questions(topic=topic, subject=subj, exam=stream, count=3)
+        if not qs:
+            await query.message.reply_text("AI quiz generation requires GEMINI_API_KEYS or GROQ_API_KEYS.")
+            return
+        for i, q in enumerate(qs, 1):
+            p_msg = await context.bot.send_poll(
+                chat_id=query.message.chat_id,
+                question=truncate_poll_text(f"[{i}/{len(qs)}] YT QUIZ | {q['question']}", 295),
+                options=[truncate_poll_text(o, 95) for o in q["options"][:4]],
+                type=Poll.QUIZ,
+                correct_option_id=int(q["correct_index"]),
+                explanation=truncate_poll_text(q["explanation"], 195),
+                is_anonymous=False,
+                open_period=45,
+            )
+            if p_msg and p_msg.poll:
+                db.save_active_poll(p_msg.poll.id, query.message.chat_id, q["id"], q["subject"], q["chapter"], q["correct_index"], exam_track=stream, message_id=p_msg.message_id)
+        return
+
+    if data == "menu:home":
+        await query.answer()
+        await query.message.edit_text(_home_text(user_row), parse_mode=ParseMode.HTML, reply_markup=_home_keyboard(user_row.get("stream", "NEET")))
+        return
+
+    if data == "act:switch_stream":
+        order = ["NEET", "JEE", "BOTH"]
+        nxt = order[(order.index(user_row.get("stream", "NEET")) + 1) % len(order)]
+        db.set_user_stream(user.id, nxt)
+        user_row["stream"] = nxt
+        await query.answer(f"Track set to {nxt}")
+        await query.message.edit_text(_home_text(user_row), parse_mode=ParseMode.HTML, reply_markup=_home_keyboard(nxt))
+        return
+
+    if data in ("act:quick_poll", "act:poll_neet", "act:poll_jee", "act:pyq_poll"):
+        await query.answer("Sending quiz poll...")
+        track = "NEET" if data == "act:poll_neet" else ("JEE" if data == "act:poll_jee" else user_row["stream"])
+        await send_quiz_poll_to_chat(context.bot, query.message.chat_id, stream=track, pyq_only=(data == "act:pyq_poll"))
+        return
+
+    if data == "act:dailytop":
+        await query.answer()
+        await query.message.reply_text(_format_daily_universal_text("ALL"), parse_mode=ParseMode.HTML)
+        return
+
+    if data == "act:mock_menu":
+        await query.answer()
+        kb = InlineKeyboardMarkup(
+            [
+                [styled_btn(sc("Biology (10 Q)"), callback_data="start_mock:Biology:10", style="success"), styled_btn(sc("Chemistry (10 Q)"), callback_data="start_mock:Chemistry:10", style="primary")],
+                [styled_btn(sc("Physics (10 Q)"), callback_data="start_mock:Physics:10", style="primary"), styled_btn(sc("Maths JEE (10 Q)"), callback_data="start_mock:Mathematics:10", style="success")],
+                [styled_btn(sc("Full Mixed Mock (15 Q)"), callback_data="start_mock:ALL:15", style="primary")],
+                [styled_btn(sc("Back"), callback_data="menu:home")],
+            ]
+        )
+        await query.message.edit_text(f"<b>{sc('SELECT NTA MOCK TEST')}</b>\nScoring: +4 Correct · -1 Wrong · PDF Report included.", parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if data.startswith("start_mock:"):
+        await query.answer("Starting test...")
+        _, subj, cnt = data.split(":")
+        await _start_mock_session(query.message, user.id, user_row["stream"], subject=subj, count=int(cnt))
+        return
+
+    if data.startswith("mock:"):
+        session = ACTIVE_MOCKS.get(user.id)
+        if not session:
+            await query.answer("Session expired. Start a new /mock test.", show_alert=True)
+            return
+        parts = data.split(":")
+        if parts[1] == "finish":
+            await query.answer("Submitting test...")
+            await _finish_mock_session(query.message, user.id)
+            return
+        q = session["questions"][session["index"]]
+        correct_idx = int(q["correct_index"])
+        if parts[1] == "skip":
+            await query.answer("Skipped (0)")
+            session["results"].append({"question": q["question"], "subject": q["subject"], "chapter": q["chapter"], "status": "skipped", "chosen_text": "Skipped", "correct_text": q["options"][correct_idx], "explanation": q.get("explanation", "")})
+        elif parts[1] == "ans":
+            chosen_idx = int(parts[2])
+            is_ok = chosen_idx == correct_idx
+            await query.answer("+4 Correct" if is_ok else f"-1 Wrong (Ans: {chr(65 + correct_idx)})")
+            session["results"].append({"question": q["question"], "subject": q["subject"], "chapter": q["chapter"], "status": "correct" if is_ok else "wrong", "chosen_text": q["options"][chosen_idx], "correct_text": q["options"][correct_idx], "explanation": q.get("explanation", "")})
+        session["index"] += 1
+        await _render_mock_question(query.message, user.id, edit=True)
+        return
+
+    if data.startswith("bm:"):
+        saved = db.toggle_bookmark(user.id, data.split(":", 1)[1])
+        await query.answer("Bookmarked" if saved else "Removed bookmark")
+        return
+
+    if data == "act:pdf_report":
+        await query.answer("Building PDF...")
+        latest = db.get_latest_mock_test(user.id)
+        if latest:
+            pdf_path = generate_pdf_report(user.full_name, latest)
+            await query.message.reply_document(document=pdf_path.open("rb"), filename=pdf_path.name, caption=f"NTA Score Report ({latest['nta_score']}/{latest['max_score']})")
+        return
+
+    if data == "act:chapters":
+        await query.answer()
+        kb = InlineKeyboardMarkup(
+            [
+                [styled_btn(sc("Biology"), callback_data="chap_subj:Biology", style="success"), styled_btn(sc("Chemistry"), callback_data="chap_subj:Chemistry", style="primary")],
+                [styled_btn(sc("Physics"), callback_data="chap_subj:Physics", style="primary"), styled_btn(sc("Mathematics"), callback_data="chap_subj:Mathematics", style="success")],
+                [styled_btn(sc("Back"), callback_data="menu:home")],
+            ]
+        )
+        await query.message.edit_text(f"<b>{sc('CHAPTER PRACTICE')}</b>\nChoose a subject:", parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if data.startswith("chap_subj:"):
+        await query.answer()
+        subj = data.split(":", 1)[1]
+        chaps = engine.get_chapters(subj)[:12]
+        rows = [[styled_btn(f"{ch[:32]} ({cnt})", callback_data=f"chap_run:{subj}:{i}")] for i, (ch, cnt) in enumerate(chaps)]
+        rows.append([styled_btn(sc("Back"), callback_data="act:chapters")])
+        await query.message.edit_text(f"<b>{sc(subj)} • {sc('CHAPTERS')}</b>\nSelect a chapter for a 5-question drill:", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
+        return
+
+    if data.startswith("chap_run:"):
+        await query.answer("Starting drill...")
+        _, subj, idx_str = data.split(":")
+        chaps = engine.get_chapters(subj)
+        ch_name = chaps[int(idx_str)][0] if int(idx_str) < len(chaps) else None
+        await _start_mock_session(query.message, user.id, user_row["stream"], subject=subj, chapter=ch_name, count=5)
+        return
+
+    if data == "act:leaderboard":
+        await query.answer()
+        rows = db.get_global_leaderboard(limit=10)
+        lines = [f"<b>#{i}</b> {esc(r['full_name'])} [{r['stream']}] — <code>{r['xp']} XP</code>" for i, r in enumerate(rows, 1)]
+        await query.message.edit_text(
+            f"<b>{sc('GLOBAL STANDINGS')}</b>\n──────────────────────\n" + ("\n".join(lines) or "<i>No scores yet.</i>"),
+            parse_mode=ParseMode.HTML,
+            reply_markup=_lb_keyboard(is_group=False),
+        )
+        return
+
+    if data == "act:profile":
+        await query.answer()
+        mem = db.get_student_memory_context(user.id)
+        g_rank, d_rank = db.get_user_ranks(user.id)
+        await query.message.edit_text(
+            f"<b>{sc('ASPIRANT PROFILE')}</b>\n"
+            f"<b>Name:</b> {esc(user_row['full_name'])}\n"
+            f"<b>Track:</b> {user_row['stream']} · <b>Streak:</b> {user_row['streak_days']}d\n"
+            f"<b>Tier:</b> {config.get_rank(user_row['xp'])} (<code>{user_row['xp']} XP</code>)\n"
+            f"<b>Ranks:</b> Global #{g_rank or 'N/A'} · Daily #{d_rank or 'N/A'}\n"
+            f"<b>Accuracy:</b> {mem['accuracy']}%",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[styled_btn(sc("Back"), callback_data="menu:home")]]),
+        )
+        return
+
+    if data == "act:auto_help":
+        await query.answer()
+        await query.message.edit_text(
+            f"<b>{sc('GROUP AUTO-QUIZ SETUP')}</b>\n\n"
+            "1. Add KAI to any NEET or JEE Group Chat and grant Poll permissions.\n"
+            "2. KAI automatically posts an Admin-Only Setup Panel (or run <code>/settings</code> anytime).\n"
+            "3. Configure Exam Mode (NEET / JEE / Both), Interval, Live Reactions, Stickers/GIFs, and GC Doubts in 1 tap.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[styled_btn(sc("Back"), callback_data="menu:home")]]),
+        )
+        return
+
+    if data == "act:help":
+        await query.answer()
+        await help_cmd(update, context)
+
+
+# ---------- Natural Group Chat + Reply-to-Poll Doubt Solver + Smart Sleep Wakeup ----------
+async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await handle_owner_input(update, context):
+        return
+    msg = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+    if not msg or not user or not chat or not msg.text:
+        return
+
+    text = msg.text.strip()
+    lower = text.lower()
+
+    if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        if db.wake_sleeping_chat(chat.id):
+            try:
+                await context.bot.send_message(
+                    chat_id=chat.id,
+                    text=f"<b>{sc('AUTO-QUIZ RESUMED')}</b> — Activity detected.",
+                    parse_mode=ParseMode.HTML,
+                )
+            except TelegramError:
+                pass
+
+        cfg = db.get_chat(chat.id) or {}
+        if not cfg.get("natural_chat_enabled", 1):
+            return
+
+        # 1) Reply-to-Poll Doubt Solver ("samjha de", "explain", "kaise", "why", "doubt")
+        replied = msg.reply_to_message
+        if replied:
+            poll_meta = db.get_poll_by_message(chat.id, replied.message_id)
+            if poll_meta:
+                q_obj = engine.get_by_id(poll_meta["question_id"])
+                if q_obj and any(k in lower for k in ("samjha", "explain", "kaise", "why", "doubt", "sol", "trick", "how", "?")):
+                    mem = db.get_student_memory_context(user.id)
+                    ans = await kai_natural_chat(text, mem, replied_poll=q_obj)
+                    await msg.reply_text(esc(ans[:3800]), parse_mode=ParseMode.HTML)
+                    return
+
+        # 2) Direct mention of KAI or reply to KAI's message
+        bot_uname = (context.bot.username or "").lower()
+        is_reply_to_kai = bool(replied and replied.from_user and replied.from_user.id == context.bot.id)
+        mentioned_kai = ("kai" in lower.split()) or (bot_uname and f"@{bot_uname}" in lower)
+        if not (is_reply_to_kai or mentioned_kai):
+            return
+
+    # Auto-detect YouTube lecture links in DM or when addressing KAI in GC
+    if extract_youtube_id(text):
+        await _run_youtube_analysis(msg, user, text)
+        return
+
+    # Private DM or triggered GC conversation with KAI
+    db.upsert_user(user.id, user.username or "", user.full_name)
+    mem = db.get_student_memory_context(user.id)
+    ans = await kai_natural_chat(text, mem)
+    db.append_student_chat(user.id, "user", text)
+    db.append_student_chat(user.id, "kai", ans)
+    await msg.reply_text(esc(ans[:3800]), parse_mode=ParseMode.HTML)

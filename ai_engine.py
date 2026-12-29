@@ -1,0 +1,423 @@
+"""KAI Multi-Provider & Multi-Key AI Engine — Jinpachi Ego + Kiyotaka Ayanokoji + Friendly Topper Senior."""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import random
+from typing import Any
+
+import httpx
+
+import config
+
+logger = logging.getLogger(__name__)
+
+KAI_PERSONA_CORE = (
+    "You are KAI — a real, ultra-sharp NEET & JEE study companion and topper senior.\n"
+    "Personality blend:\n"
+    "1) Jinpachi Ego: You challenge students, crush fake confidence & lazy excuses, and push them to lock in and become the #1 ranker.\n"
+    "2) Kiyotaka Ayanokoji: Calm, hyper-logical, analytical, zero wasted words — you spot weak chapters fast and give the most efficient path to +4 marks.\n"
+    "3) Friendly Senior: Underneath the sharp ego challenges, you genuinely care about helping every student succeed. When someone asks a real doubt, you help them patiently, clearly, and supportively — never abusive, never toxic.\n"
+    "Language: Natural mix of sharp English + real human Hinglish (like an actual smart Indian senior texting on Telegram). "
+    "Zero robotic AI tone, zero 'As an AI', zero cringey filmy dialogues, zero repeated templates."
+)
+
+_ENTRY_FALLBACKS = [
+    (
+        "KAI has entered the chat. Sun lo seedha — yahan main tumhara fake ego itna kuchalunga ki ya toh tum "
+        "actual topper banoge, ya excuses ke saath waste ho jaoge 💀\n"
+        "Par agar sach me NEET/JEE crack karne ka dam hai, toh har doubt, photo, voice, video aur YouTube lecture "
+        "me main tumhare saath khada hoon. Prove your rank."
+    ),
+    (
+        "Alright, KAI is live here. Simple rule hai — overconfidence aur tukkebazi yahan zinda nahi bachegi. "
+        "Main tumhara ego todunga taaki jo bache woh sirf pure AIR-level concept ho 💀\n"
+        "Galti pe reality check milega, aur genuine mehnat pe full senior-level support. Ready ho toh start karo."
+    ),
+    (
+        "KAI reporting in. Dekh bhai, average rehna choice hai — yahan ya toh tum apna best version banoge, "
+        "ya phir competition me waste ho jaoge 💀\n"
+        "Doubt bhejo (text, photo, voice, video ya YT link), polls me compete karo — baaki rank nikalwane ka kaam mera."
+    ),
+    (
+        "New test begins now. Main KAI hoon — tumhara fake confidence crush karna mera kaam hai, "
+        "taaki exam hall me pressure tumhe na tod sake 💀\n"
+        "Challenge hard hoga, par har step pe smartest shortcut aur honest help milegi. Let's see who actually wants a seat."
+    ),
+]
+
+
+async def _call_gemini(
+    prompt: str,
+    system: str,
+    inline_bytes: bytes | None = None,
+    inline_mime: str | None = None,
+    max_tokens: int = 850,
+    temperature: float = 0.55,
+) -> str | None:
+    keys = config.GEMINI_API_KEYS
+    if not keys:
+        return None
+    parts: list[dict[str, Any]] = []
+    if inline_bytes and inline_mime:
+        parts.append(
+            {
+                "inline_data": {
+                    "mime_type": inline_mime,
+                    "data": base64.b64encode(inline_bytes).decode("ascii"),
+                }
+            }
+        )
+    parts.append({"text": prompt})
+    payload = {
+        "system_instruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
+    }
+    timeout = 55 if (inline_mime and inline_mime.startswith("video/")) else 30
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for key in keys:
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{config.GEMINI_MODEL}:generateContent?key={key}"
+            )
+            try:
+                resp = await client.post(url, json=payload)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                logger.warning("Gemini key failed (%s): %s", resp.status_code, resp.text[:160])
+            except Exception as exc:
+                logger.warning("Gemini call error: %s", exc)
+    return None
+
+
+async def _call_openai_compat(
+    base_url: str,
+    api_keys: list[str],
+    model: str,
+    prompt: str,
+    system: str,
+    max_tokens: int = 850,
+    temperature: float = 0.55,
+) -> str | None:
+    if not api_keys:
+        return None
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    async with httpx.AsyncClient(timeout=25) as client:
+        for key in api_keys:
+            headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+            try:
+                resp = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return data["choices"][0]["message"]["content"].strip()
+                logger.warning("%s key failed (%s): %s", model, resp.status_code, resp.text[:160])
+            except Exception as exc:
+                logger.warning("OpenAI-compat error (%s): %s", model, exc)
+    return None
+
+
+async def ask_ai(
+    prompt: str,
+    system: str = KAI_PERSONA_CORE,
+    max_tokens: int = 850,
+    temperature: float = 0.55,
+) -> str | None:
+    res = await _call_gemini(prompt, system, max_tokens=max_tokens, temperature=temperature)
+    if res:
+        return res
+    res = await _call_openai_compat(
+        "https://api.groq.com/openai/v1",
+        config.GROQ_API_KEYS,
+        config.GROQ_MODEL,
+        prompt,
+        system,
+        max_tokens=max_tokens,
+        temperature=temperature,
+    )
+    if res:
+        return res
+    if config.OPENAI_API_KEY:
+        return await _call_openai_compat(
+            "https://api.openai.com/v1",
+            [config.OPENAI_API_KEY],
+            config.OPENAI_MODEL,
+            prompt,
+            system,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+    return None
+
+
+async def generate_group_entry_declaration(group_title: str) -> str:
+    """
+    Generate a fresh, non-repeated KAI Jinpachi Ego + Ayanokoji + Friendly Senior entry message
+    when added to a new GC (destined to be auto-pinned!).
+    """
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        "You just got added to a NEET/JEE Telegram study group. Write a sharp, iconic 3-4 line entry declaration "
+        "in natural English + Hinglish. Core theme: 'I will crush your fake ego so hard you will either become the best "
+        "or get wasted 💀 — but if you actually work, I will push you to your dream rank with full help on doubts, "
+        "polls, photos, voice, video & YouTube lectures.' "
+        "Make it fresh, natural, original every single time — never copy-paste clichés. Max 75 words."
+    )
+    ai_line = await ask_ai(f"Group Name: {group_title}. Drop your entry statement now.", system, max_tokens=180, temperature=0.9)
+    if ai_line:
+        return ai_line
+    return random.choice(_ENTRY_FALLBACKS)
+
+
+async def solve_doubt(doubt_text: str, student_mem: dict[str, Any] | None = None) -> str:
+    stream = (student_mem or {}).get("stream", "NEET/JEE")
+    weak = ", ".join((student_mem or {}).get("weak_chapters", [])[:3]) or "none logged"
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"Student Track: {stream} | Weak Chapters: {weak}.\n"
+        "Structure tightly:\n"
+        "• Core Concept (2-3 crisp lines, NCERT/JEE accurate)\n"
+        "• Fastest Exam Shortcut (<20s trick)\n"
+        "• Optional 1-line friendly push.\n"
+        "No raw LaTeX backslashes."
+    )
+    reply = await ask_ai(doubt_text, system, max_tokens=600, temperature=0.35)
+    if reply:
+        return reply
+    return (
+        "AI engine abhi offline hai — owner ko `.env` me free `GEMINI_API_KEYS` ya `GROQ_API_KEYS` set karni hogi. "
+        "Tab tak `/quiz` ya `/mock` se grind jaari rakh!"
+    )
+
+
+async def solve_photo_doubt(image_bytes: bytes, caption: str = "", stream: str = "NEET/JEE") -> str:
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"Read this {stream} question image carefully. Reply in natural English + Hinglish with:\n"
+        "• Final Answer / Correct Option first\n"
+        "• 2-3 line crisp step-by-step logic\n"
+        "• Fastest exam trick (clean text, no raw LaTeX backslashes)."
+    )
+    prompt = caption.strip() or "Solve this NEET/JEE question cleanly and give the fastest shortcut."
+    res = await _call_gemini(prompt, system, inline_bytes=image_bytes, inline_mime="image/jpeg", max_tokens=750, temperature=0.25)
+    if res:
+        return res
+    return "Photo doubt solver requires a free GEMINI_API_KEY in `.env`. Tab tak `/ask <question>` use kar le!"
+
+
+async def solve_voice_doubt(audio_bytes: bytes, stream: str = "NEET/JEE") -> str:
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"Listen to this {stream} student's voice note. "
+        "If it's a study doubt, give a crisp 2-3 line concept + fastest exam trick in natural English/Hinglish. "
+        "If it's casual talk, stress, or an excuse, respond like a sharp, supportive senior (Ayanokoji calm + Ego push)."
+    )
+    res = await _call_gemini(
+        "Listen to the voice note and respond as KAI.",
+        system,
+        inline_bytes=audio_bytes,
+        inline_mime="audio/ogg",
+        max_tokens=600,
+        temperature=0.5,
+    )
+    if res:
+        return res
+    return "Voice note analysis needs a free GEMINI_API_KEY in `.env`. Text me bhej de tab tak!"
+
+
+async def solve_video_doubt(video_bytes: bytes, caption: str = "", stream: str = "NEET/JEE") -> str:
+    """Watch a short lecture clip or question video via Gemini multimodal video understanding."""
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"Watch this {stream} study/question video clip carefully. Reply in natural English + Hinglish:\n"
+        "• What concept or problem is shown\n"
+        "• Crisp step-by-step solution / key formulas\n"
+        "• Fastest exam shortcut or common NTA trap to avoid."
+    )
+    prompt = caption.strip() or "Is video clip ko dekh ke NEET/JEE ke hisaab se explain kar de + exam shortcut bata."
+    res = await _call_gemini(prompt, system, inline_bytes=video_bytes, inline_mime="video/mp4", max_tokens=800, temperature=0.35)
+    if res:
+        return res
+    return "Video analysis requires a free GEMINI_API_KEY in `.env` (and video size under 18 MB)."
+
+
+async def analyze_youtube_lecture(yt_info: dict[str, Any], stream: str = "NEET/JEE") -> str:
+    """Turn any NEET/JEE YouTube lecture link into crisp notes, formulas, traps & revision takeaways."""
+    title = yt_info.get("title", "YouTube Lecture")
+    author = yt_info.get("author", "")
+    transcript = yt_info.get("transcript", "")
+
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"Analyze this {stream} YouTube lecture for a serious aspirant in natural English + Hinglish.\n"
+        "Give:\n"
+        "1) Core Topic & High-Yield Concepts (3-5 crisp bullets)\n"
+        "2) Must-Remember Formulas / NCERT Facts\n"
+        "3) Common NTA Exam Trap to watch out for\n"
+        "Keep it punchy, scannable, under 230 words. No raw LaTeX backslashes."
+    )
+    if transcript:
+        prompt = f"Title: {title}\nChannel: {author}\nTranscript excerpt:\n{transcript[:8500]}"
+    else:
+        prompt = (
+            f"Title: {title}\nChannel: {author}\nURL: {yt_info.get('url')}\n"
+            "(Captions unavailable — summarize the exact high-yield NEET/JEE concepts, formulas, and NTA traps "
+            "students must master for this topic title.)"
+        )
+    res = await ask_ai(prompt, system, max_tokens=700, temperature=0.35)
+    if res:
+        return res
+    return f"Lecture detected: {title} ({author}). Configure GEMINI_API_KEYS or GROQ_API_KEYS to unlock full AI notes."
+
+
+async def kai_natural_chat(
+    user_message: str,
+    student_mem: dict[str, Any],
+    replied_poll: dict[str, Any] | None = None,
+) -> str:
+    if replied_poll:
+        opts = "\n".join(f"{chr(65+i)}) {o}" for i, o in enumerate(replied_poll["options"]))
+        prompt = (
+            f"Student replied to this quiz poll with: '{user_message}'\n\n"
+            f"Question ({replied_poll['subject']} - {replied_poll['chapter']}): {replied_poll['question']}\n"
+            f"{opts}\n"
+            f"Correct Answer: {replied_poll['options'][replied_poll['correct_index']]}\n"
+            f"Saved Hint: {replied_poll.get('explanation', '')}\n\n"
+            "Explain cleanly in 2-3 lines + fastest exam trick in natural English/Hinglish."
+        )
+        return await solve_doubt(prompt, student_mem)
+
+    hist_lines = "\n".join(
+        f"{m['role']}: {m['content']}" for m in (student_mem.get("chat_history") or [])[-8:]
+    )
+    identity_line = (
+        f"Student: {student_mem.get('full_name', 'Aspirant')} "
+        f"(@{student_mem.get('username') or 'none'}, ID:{student_mem.get('user_id', 0)}) | "
+        f"Track: {student_mem.get('stream', 'NEET')} | Streak: {student_mem.get('streak_days', 1)}d | "
+        f"Accuracy: {student_mem.get('accuracy', 0)}% | Weak: {', '.join(student_mem.get('weak_chapters') or ['none'])}"
+    )
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"{identity_line}\n"
+        "Respond naturally like a real senior: crisp help on doubts/strategy, calm ego challenge on excuses, "
+        "friendly encouragement when they're genuinely grinding. Keep replies tight (1-4 lines unless solving a doubt)."
+    )
+    prompt = f"Recent context:\n{hist_lines}\n\nStudent says: {user_message}"
+    reply = await ask_ai(prompt, system, max_tokens=380, temperature=0.68)
+    if reply:
+        return reply
+    return "Seedha bol — koi doubt hai toh `/ask` ya photo bhej, warna `/quiz` maar ke apna level test kar."
+
+
+async def generate_dynamic_poll_reaction(
+    full_name: str,
+    is_correct: bool,
+    subject: str,
+    chapter: str,
+    combo: int,
+    wrong_streak: int,
+) -> str | None:
+    if not (config.GEMINI_API_KEYS or config.GROQ_API_KEYS):
+        return None
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        "Write ONE short, punchy natural English/Hinglish reaction (max 18 words) to a student's quiz poll vote. "
+        "Use `{USER}` literally as placeholder for their name. Include `+4` if correct or `-1` if wrong. "
+        "No hashtags, no quotes, max 1 emoji."
+    )
+    if is_correct:
+        prompt = f"Student {{USER}} got CORRECT (+4) on {subject} ({chapter}). Streak: {combo}. Sharp Ayanokoji/Ego acknowledgement."
+    else:
+        prompt = f"Student {{USER}} got WRONG (-1) on {subject} ({chapter}). Consecutive misses: {wrong_streak}. Sharp, funny ego reality check."
+    return await ask_ai(prompt, system, max_tokens=70, temperature=0.85)
+
+
+async def diagnose_performance(
+    stream: str, subject: str, correct: int, wrong: int, skipped: int, missed_items: list[dict[str, Any]]
+) -> str:
+    if not missed_items:
+        return "Clean sweep. Zero errors — ab speed aur timed PYQs pe focus rakh, overconfident mat hona."
+
+    missed_summary = "\n".join(
+        f"- [{m.get('subject')} | {m.get('chapter')}] {m.get('question')[:130]} "
+        f"(Chosen: {m.get('chosen_text', 'Skipped')} | Correct: {m.get('correct_text')})"
+        for m in missed_items[:12]
+    )
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        "Give a sharp 3-point post-test diagnostic in natural English/Hinglish: "
+        "(1) Core Weak Trap, (2) Why Marks Dropped, (3) Exact Next 30-Min Revision Move. Max 150 words."
+    )
+    prompt = (
+        f"Exam: {stream} | Subject: {subject}\n"
+        f"Score: {correct * 4 - wrong} (Correct: {correct}, Wrong: {wrong}, Skipped: {skipped})\n"
+        f"Missed:\n{missed_summary}"
+    )
+    ai_reply = await ask_ai(prompt, system, max_tokens=420, temperature=0.4)
+    if ai_reply:
+        return ai_reply
+
+    weak_chapters: dict[str, int] = {}
+    for m in missed_items:
+        ch = f"{m.get('subject', '')} - {m.get('chapter', 'General')}"
+        weak_chapters[ch] = weak_chapters.get(ch, 0) + 1
+    top_weak = sorted(weak_chapters.items(), key=lambda x: -x[1])[:3]
+    lines = ["Weak Chapters Spotted:"]
+    for ch, cnt in top_weak:
+        lines.append(f"• {ch} ({cnt} miss) — NCERT summary revise karke 15 PYQs solve kar.")
+    if wrong > 0:
+        lines.append(f"• Negative marking me {wrong} marks gaye. Doubtful MCQ skip karna seekh.")
+    return "\n".join(lines)
+
+
+async def generate_ai_questions(topic: str, subject: str, exam: str = "NEET", count: int = 3) -> list[dict[str, Any]]:
+    count = max(1, min(5, count))
+    system = (
+        "You are an NTA NEET/JEE question setter. Return ONLY a valid JSON array of objects with keys: "
+        '"question", "options" (array of exactly 4 short strings), "correct_index" (0-3), '
+        '"explanation" (1-2 sentences, max 180 chars), "chapter", "difficulty" ("Easy"|"Medium"|"Hard"). '
+        "No markdown fences, no extra text."
+    )
+    prompt = f"Generate {count} high-yield {exam} {subject} MCQs on topic: {topic}."
+    raw = await ask_ai(prompt, system, max_tokens=950, temperature=0.45)
+    if not raw:
+        return []
+    cleaned = raw.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    try:
+        items = json.loads(cleaned)
+        if not isinstance(items, list):
+            return []
+        valid = []
+        for idx, item in enumerate(items):
+            if isinstance(item, dict) and item.get("question") and len(item.get("options", [])) == 4:
+                valid.append(
+                    {
+                        "id": f"ai_{abs(hash(item['question'])) % 10**9}_{idx}",
+                        "exam": exam,
+                        "subject": subject,
+                        "chapter": item.get("chapter") or topic,
+                        "question": str(item["question"]).strip(),
+                        "options": [str(o).strip() for o in item["options"][:4]],
+                        "correct_index": max(0, min(3, int(item.get("correct_index", 0)))),
+                        "explanation": str(item.get("explanation", "")).strip(),
+                        "year": "AI-NTA",
+                        "difficulty": item.get("difficulty", "Medium"),
+                    }
+                )
+        return valid
+    except Exception as exc:
+        logger.warning("Failed to parse AI generated MCQs: %s", exc)
+        return []

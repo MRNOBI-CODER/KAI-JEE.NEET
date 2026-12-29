@@ -1,0 +1,13 @@
+{
+  "name": "KAI NEET & JEE Smart Quiz Bot",
+  "description": "KAI v4.0 ULTIMATE — NEET & JEE Auto-Quiz, Multimodal Doubt Solver (Photo/Voice/Video/YouTube), CBT Mini App & PDF Reports.",
+  "keywords": ["telegram", "neet", "jee", "quiz", "bot", "ai", "kai"],
+  "env": {
+    "BOT_TOKEN": {"description": "Telegram Bot Token from @BotFather", "required": true},
+    "OWNER_IDS": {"description": "Comma-separated Telegram Owner User IDs", "required": true},
+    "GEMINI_API_KEYS": {"description": "Comma-separated free Gemini API keys for auto-rotation", "required": false},
+    "GROQ_API_KEYS": {"description": "Comma-separated free Groq API keys for fallback", "required": false},
+    "MONGO_URI": {"description": "Optional MongoDB Atlas URI for long-term student memory", "required": false}
+  },
+  "buildpacks": [{"url": "heroku/python"}]
+}

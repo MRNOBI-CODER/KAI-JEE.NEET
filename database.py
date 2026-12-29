@@ -1,0 +1,916 @@
+"""Hybrid Persistence Layer: SQLite WAL core + Optional MongoDB Long-Term Student Memory."""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import threading
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import config
+
+logger = logging.getLogger(__name__)
+_LOCK = threading.RLock()
+
+
+class MongoMemoryMirror:
+    """Optional MongoDB mirror for long-term student profiles, weak chapters & chat context."""
+
+    def __init__(self) -> None:
+        self.db = None
+        if not config.MONGO_URI:
+            return
+        try:
+            from pymongo import MongoClient
+
+            client = MongoClient(config.MONGO_URI, serverSelectionTimeoutMS=4000)
+            client.admin.command("ping")
+            self.db = client[config.MONGO_DB_NAME]
+            logger.info("MongoDB long-term student memory connected (%s).", config.MONGO_DB_NAME)
+        except Exception as exc:
+            logger.warning("MongoDB unavailable (%s); continuing with SQLite persistence.", exc)
+            self.db = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.db is not None
+
+    def sync_student(self, user_id: int, doc: dict[str, Any]) -> None:
+        if not self.enabled:
+            return
+        try:
+            self.db.students.update_one(
+                {"user_id": user_id},
+                {"$set": {**doc, "updated_at": datetime.now(timezone.utc)}},
+                upsert=True,
+            )
+        except Exception:
+            pass
+
+    def push_chat_turn(self, user_id: int, role: str, content: str) -> None:
+        if not self.enabled:
+            return
+        try:
+            self.db.students.update_one(
+                {"user_id": user_id},
+                {
+                    "$push": {
+                        "chat_history": {
+                            "$each": [{"role": role, "content": content[:500]}],
+                            "$slice": -10,
+                        }
+                    }
+                },
+                upsert=True,
+            )
+        except Exception:
+            pass
+
+    def get_student_memory(self, user_id: int) -> dict[str, Any] | None:
+        if not self.enabled:
+            return None
+        try:
+            return self.db.students.find_one({"user_id": user_id}, {"_id": 0})
+        except Exception:
+            return None
+
+
+class Database:
+    def __init__(self, db_path: Path | str = config.DB_PATH) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.mongo = MongoMemoryMirror()
+        self._init_schema()
+
+    def _conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+    def _init_schema(self) -> None:
+        with _LOCK, self._conn() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id INTEGER PRIMARY KEY,
+                    username TEXT DEFAULT '',
+                    full_name TEXT DEFAULT '',
+                    stream TEXT DEFAULT 'NEET',
+                    xp INTEGER DEFAULT 0,
+                    correct_count INTEGER DEFAULT 0,
+                    wrong_count INTEGER DEFAULT 0,
+                    streak_days INTEGER DEFAULT 0,
+                    weak_chapters_json TEXT DEFAULT '{}',
+                    chat_history_json TEXT DEFAULT '[]',
+                    last_active_date TEXT DEFAULT '',
+                    is_banned INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS chats (
+                    chat_id INTEGER PRIMARY KEY,
+                    title TEXT DEFAULT '',
+                    chat_type TEXT DEFAULT 'group',
+                    auto_enabled INTEGER DEFAULT 0,
+                    stream TEXT DEFAULT 'BOTH',
+                    subject TEXT DEFAULT 'ALL',
+                    interval_minutes INTEGER DEFAULT 15,
+                    poll_timer INTEGER DEFAULT 45,
+                    roast_mode TEXT DEFAULT 'savage',
+                    reactions_enabled INTEGER DEFAULT 1,
+                    media_reactions_enabled INTEGER DEFAULT 1,
+                    natural_chat_enabled INTEGER DEFAULT 1,
+                    auto_delete_sec INTEGER DEFAULT 90,
+                    empty_poll_streak INTEGER DEFAULT 0,
+                    is_sleeping INTEGER DEFAULT 0,
+                    session_target INTEGER DEFAULT 25,
+                    session_current INTEGER DEFAULT 0,
+                    nightly_lb_enabled INTEGER DEFAULT 1,
+                    last_sent_at TEXT DEFAULT '',
+                    total_polls_sent INTEGER DEFAULT 0,
+                    added_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS active_polls (
+                    poll_id TEXT PRIMARY KEY,
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER DEFAULT 0,
+                    question_id TEXT NOT NULL,
+                    exam_track TEXT DEFAULT 'NEET',
+                    subject TEXT NOT NULL,
+                    chapter TEXT NOT NULL,
+                    correct_option_id INTEGER NOT NULL,
+                    answer_count INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS poll_answers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    poll_id TEXT NOT NULL,
+                    chat_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    exam_track TEXT DEFAULT 'NEET',
+                    subject TEXT NOT NULL,
+                    chapter TEXT NOT NULL,
+                    is_correct INTEGER NOT NULL,
+                    answered_at TEXT NOT NULL,
+                    UNIQUE(poll_id, user_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS mock_tests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    stream TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    chapter TEXT NOT NULL,
+                    total_questions INTEGER NOT NULL,
+                    correct INTEGER NOT NULL,
+                    wrong INTEGER NOT NULL,
+                    skipped INTEGER NOT NULL,
+                    nta_score INTEGER NOT NULL,
+                    max_score INTEGER NOT NULL,
+                    time_taken_sec INTEGER DEFAULT 0,
+                    details_json TEXT DEFAULT '[]',
+                    ai_diagnosis TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS bookmarks (
+                    user_id INTEGER NOT NULL,
+                    question_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, question_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS custom_questions (
+                    id TEXT PRIMARY KEY,
+                    exam TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    chapter TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    options_json TEXT NOT NULL,
+                    correct_index INTEGER NOT NULL,
+                    explanation TEXT DEFAULT '',
+                    year TEXT DEFAULT '',
+                    difficulty TEXT DEFAULT 'Medium',
+                    added_by INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS bot_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS sudo_users (
+                    user_id INTEGER PRIMARY KEY,
+                    added_at TEXT NOT NULL
+                );
+                """
+            )
+            # Safe forward migrations for existing databases
+            def _migrate(table: str, cols: dict[str, str]) -> None:
+                existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                for col, cdef in cols.items():
+                    if col not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {cdef}")
+
+            _migrate("users", {
+                "weak_chapters_json": "TEXT DEFAULT '{}'",
+                "chat_history_json": "TEXT DEFAULT '[]'",
+            })
+            _migrate("chats", {
+                "roast_mode": "TEXT DEFAULT 'savage'",
+                "reactions_enabled": "INTEGER DEFAULT 1",
+                "media_reactions_enabled": "INTEGER DEFAULT 1",
+                "natural_chat_enabled": "INTEGER DEFAULT 1",
+                "auto_delete_sec": "INTEGER DEFAULT 90",
+                "empty_poll_streak": "INTEGER DEFAULT 0",
+                "is_sleeping": "INTEGER DEFAULT 0",
+                "session_target": "INTEGER DEFAULT 25",
+                "session_current": "INTEGER DEFAULT 0",
+                "nightly_lb_enabled": "INTEGER DEFAULT 1",
+            })
+            _migrate("active_polls", {
+                "message_id": "INTEGER DEFAULT 0",
+                "exam_track": "TEXT DEFAULT 'NEET'",
+                "answer_count": "INTEGER DEFAULT 0",
+            })
+            _migrate("poll_answers", {
+                "exam_track": "TEXT DEFAULT 'NEET'",
+            })
+
+            now = datetime.now(timezone.utc).isoformat()
+            for uid in config.SUDO_USERS:
+                conn.execute(
+                    "INSERT OR IGNORE INTO sudo_users (user_id, added_at) VALUES (?, ?)",
+                    (uid, now),
+                )
+
+    # ---------- Settings ----------
+    def get_setting(self, key: str, default: str = "") -> str:
+        with _LOCK, self._conn() as conn:
+            row = conn.execute("SELECT value FROM bot_settings WHERE key = ?", (key,)).fetchone()
+            return row["value"] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with _LOCK, self._conn() as conn:
+            conn.execute(
+                "INSERT INTO bot_settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
+    def delete_setting(self, key: str) -> None:
+        with _LOCK, self._conn() as conn:
+            conn.execute("DELETE FROM bot_settings WHERE key = ?", (key,))
+
+    def is_maintenance(self) -> bool:
+        return self.get_setting("maintenance", "0") == "1"
+
+    def get_force_sub(self) -> str:
+        return self.get_setting("force_sub", config.FORCE_SUB_CHANNEL)
+
+    def get_logger_id(self) -> int:
+        try:
+            return int(self.get_setting("logger_id", str(config.LOGGER_GROUP_ID)))
+        except ValueError:
+            return 0
+
+    def get_start_media(self) -> str:
+        return self.get_setting("start_media", config.START_MEDIA_URL)
+
+    def get_ping_media(self) -> str:
+        return self.get_setting("ping_media", config.PING_MEDIA_URL)
+
+    def get_bot_name(self) -> str:
+        return self.get_setting("bot_name", config.BOT_NAME)
+
+    def get_media_pool(self, key: str) -> list[str]:
+        raw = self.get_setting(key, "[]")
+        try:
+            arr = json.loads(raw)
+            return [str(x) for x in arr if x] if isinstance(arr, list) else []
+        except Exception:
+            return []
+
+    def add_media_to_pool(self, key: str, file_id: str) -> int:
+        pool = self.get_media_pool(key)
+        if file_id not in pool:
+            pool.append(file_id)
+        self.set_setting(key, json.dumps(pool))
+        return len(pool)
+
+    # ---------- Sudo ----------
+    def is_sudo(self, user_id: int) -> bool:
+        if user_id in config.OWNER_IDS:
+            return True
+        with _LOCK, self._conn() as conn:
+            row = conn.execute("SELECT 1 FROM sudo_users WHERE user_id = ?", (user_id,)).fetchone()
+            return bool(row)
+
+    def add_sudo(self, user_id: int) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with _LOCK, self._conn() as conn:
+            conn.execute("INSERT OR IGNORE INTO sudo_users (user_id, added_at) VALUES (?, ?)", (user_id, now))
+
+    def remove_sudo(self, user_id: int) -> None:
+        if user_id in config.OWNER_IDS:
+            return
+        with _LOCK, self._conn() as conn:
+            conn.execute("DELETE FROM sudo_users WHERE user_id = ?", (user_id,))
+
+    def list_sudos(self) -> list[int]:
+        with _LOCK, self._conn() as conn:
+            return [int(r["user_id"]) for r in conn.execute("SELECT user_id FROM sudo_users ORDER BY user_id").fetchall()]
+
+    # ---------- Users & Long-Term Student Memory ----------
+    def upsert_user(self, user_id: int, username: str = "", full_name: str = "") -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        today = date.today().isoformat()
+        with _LOCK, self._conn() as conn:
+            existing = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            if not existing:
+                conn.execute(
+                    """
+                    INSERT INTO users (user_id, username, full_name, last_active_date, streak_days, created_at)
+                    VALUES (?, ?, ?, ?, 1, ?)
+                    """,
+                    (user_id, username or "", full_name or "Aspirant", today, now),
+                )
+            else:
+                streak = existing["streak_days"]
+                last_date = existing["last_active_date"]
+                if last_date != today:
+                    try:
+                        diff = (date.today() - date.fromisoformat(last_date)).days
+                        streak = streak + 1 if diff == 1 else 1
+                    except Exception:
+                        streak = 1
+                conn.execute(
+                    "UPDATE users SET username = ?, full_name = ?, last_active_date = ?, streak_days = ? WHERE user_id = ?",
+                    (username or "", full_name or existing["full_name"], today, streak, user_id),
+                )
+            row = dict(conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone())
+
+        self.mongo.sync_student(user_id, {
+            "user_id": user_id,
+            "username": row["username"],
+            "full_name": row["full_name"],
+            "stream": row["stream"],
+            "xp": row["xp"],
+            "streak_days": row["streak_days"],
+        })
+        return row
+
+    def set_user_stream(self, user_id: int, stream: str) -> None:
+        with _LOCK, self._conn() as conn:
+            conn.execute("UPDATE users SET stream = ? WHERE user_id = ?", (stream, user_id))
+        self.mongo.sync_student(user_id, {"stream": stream})
+
+    def get_user(self, user_id: int) -> dict[str, Any] | None:
+        with _LOCK, self._conn() as conn:
+            row = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            return dict(row) if row else None
+
+    def append_student_chat(self, user_id: int, role: str, content: str) -> None:
+        with _LOCK, self._conn() as conn:
+            row = conn.execute("SELECT chat_history_json FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            hist = json.loads(row["chat_history_json"] or "[]") if row else []
+            hist.append({"role": role, "content": content[:500]})
+            hist = hist[-10:]
+            conn.execute(
+                "UPDATE users SET chat_history_json = ? WHERE user_id = ?",
+                (json.dumps(hist, ensure_ascii=False), user_id),
+            )
+        self.mongo.push_chat_turn(user_id, role, content)
+
+    def get_student_memory_context(self, user_id: int) -> dict[str, Any]:
+        """Return structured long-term student profile for KAI persona & doubt solver."""
+        u = self.get_user(user_id)
+        if not u:
+            return {"stream": "NEET", "weak_chapters": [], "streak_days": 1, "accuracy": 0.0, "chat_history": []}
+        weak_map = json.loads(u.get("weak_chapters_json") or "{}")
+        top_weak = [k for k, _ in sorted(weak_map.items(), key=lambda x: -x[1])[:4]]
+        total = int(u["correct_count"]) + int(u["wrong_count"])
+        acc = round((int(u["correct_count"]) / total) * 100, 1) if total > 0 else 0.0
+        hist = json.loads(u.get("chat_history_json") or "[]")
+        mongo_mem = self.mongo.get_student_memory(user_id)
+        if mongo_mem and mongo_mem.get("chat_history"):
+            hist = mongo_mem["chat_history"][-8:]
+        return {
+            "user_id": u["user_id"],
+            "username": u["username"],
+            "full_name": u["full_name"],
+            "stream": u["stream"],
+            "xp": u["xp"],
+            "streak_days": u["streak_days"],
+            "accuracy": acc,
+            "weak_chapters": top_weak,
+            "chat_history": hist,
+        }
+
+    def add_user_score(self, user_id: int, is_correct: bool, xp_gain: int | None = None) -> None:
+        if xp_gain is None:
+            xp_gain = 10 if is_correct else 2
+        with _LOCK, self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE users
+                SET xp = MAX(0, xp + ?),
+                    correct_count = correct_count + ?,
+                    wrong_count = wrong_count + ?
+                WHERE user_id = ?
+                """,
+                (xp_gain, 1 if is_correct else 0, 0 if is_correct else 1, user_id),
+            )
+
+    def get_all_user_ids(self) -> list[int]:
+        with _LOCK, self._conn() as conn:
+            return [int(r["user_id"]) for r in conn.execute("SELECT user_id FROM users WHERE is_banned = 0").fetchall()]
+
+    # ---------- Groups & Auto Quiz Settings ----------
+    def upsert_chat(self, chat_id: int, title: str, chat_type: str = "group") -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with _LOCK, self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO chats (chat_id, title, chat_type, added_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET title = excluded.title, chat_type = excluded.chat_type
+                """,
+                (chat_id, title or str(chat_id), chat_type, now),
+            )
+            return dict(conn.execute("SELECT * FROM chats WHERE chat_id = ?", (chat_id,)).fetchone())
+
+    def get_chat(self, chat_id: int) -> dict[str, Any] | None:
+        with _LOCK, self._conn() as conn:
+            row = conn.execute("SELECT * FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
+            return dict(row) if row else None
+
+    def configure_auto_quiz(
+        self,
+        chat_id: int,
+        enabled: bool | None = None,
+        stream: str | None = None,
+        subject: str | None = None,
+        interval_minutes: int | None = None,
+        poll_timer: int | None = None,
+        roast_mode: str | None = None,
+        reactions_enabled: bool | None = None,
+        media_reactions_enabled: bool | None = None,
+        natural_chat_enabled: bool | None = None,
+        auto_delete_sec: int | None = None,
+        session_target: int | None = None,
+    ) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with _LOCK, self._conn() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO chats (chat_id, title, chat_type, added_at) VALUES (?, ?, 'group', ?)",
+                (chat_id, str(chat_id), now),
+            )
+            conn.execute(
+                """
+                UPDATE chats
+                SET auto_enabled = COALESCE(?, auto_enabled),
+                    is_sleeping = CASE WHEN ? = 1 THEN 0 ELSE is_sleeping END,
+                    empty_poll_streak = CASE WHEN ? = 1 THEN 0 ELSE empty_poll_streak END,
+                    stream = COALESCE(?, stream),
+                    subject = COALESCE(?, subject),
+                    interval_minutes = COALESCE(?, interval_minutes),
+                    poll_timer = COALESCE(?, poll_timer),
+                    roast_mode = COALESCE(?, roast_mode),
+                    reactions_enabled = COALESCE(?, reactions_enabled),
+                    media_reactions_enabled = COALESCE(?, media_reactions_enabled),
+                    natural_chat_enabled = COALESCE(?, natural_chat_enabled),
+                    auto_delete_sec = COALESCE(?, auto_delete_sec),
+                    session_target = COALESCE(?, session_target)
+                WHERE chat_id = ?
+                """,
+                (
+                    (1 if enabled else 0) if enabled is not None else None,
+                    (1 if enabled else 0) if enabled is not None else None,
+                    (1 if enabled else 0) if enabled is not None else None,
+                    stream,
+                    subject,
+                    interval_minutes,
+                    poll_timer,
+                    roast_mode,
+                    (1 if reactions_enabled else 0) if reactions_enabled is not None else None,
+                    (1 if media_reactions_enabled else 0) if media_reactions_enabled is not None else None,
+                    (1 if natural_chat_enabled else 0) if natural_chat_enabled is not None else None,
+                    auto_delete_sec,
+                    session_target,
+                    chat_id,
+                ),
+            )
+            return dict(conn.execute("SELECT * FROM chats WHERE chat_id = ?", (chat_id,)).fetchone())
+
+    def update_chat_roast(self, chat_id: int, roast_mode: str) -> None:
+        self.configure_auto_quiz(chat_id, roast_mode=roast_mode, reactions_enabled=(roast_mode != "off"))
+
+    def update_chat_autodelete(self, chat_id: int, seconds: int) -> None:
+        self.configure_auto_quiz(chat_id, auto_delete_sec=seconds)
+
+    def get_enabled_auto_chats(self) -> list[dict[str, Any]]:
+        with _LOCK, self._conn() as conn:
+            return [
+                dict(r)
+                for r in conn.execute("SELECT * FROM chats WHERE auto_enabled = 1 AND is_sleeping = 0").fetchall()
+            ]
+
+    def get_nightly_lb_chats(self) -> list[dict[str, Any]]:
+        with _LOCK, self._conn() as conn:
+            return [
+                dict(r)
+                for r in conn.execute("SELECT * FROM chats WHERE auto_enabled = 1 AND nightly_lb_enabled = 1").fetchall()
+            ]
+
+    def wake_sleeping_chat(self, chat_id: int) -> bool:
+        with _LOCK, self._conn() as conn:
+            row = conn.execute("SELECT is_sleeping, auto_enabled FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
+            if row and row["auto_enabled"] == 1 and row["is_sleeping"] == 1:
+                conn.execute("UPDATE chats SET is_sleeping = 0, empty_poll_streak = 0 WHERE chat_id = ?", (chat_id,))
+                return True
+            return False
+
+    def mark_chat_poll_sent(self, chat_id: int) -> tuple[int, int, bool]:
+        now = datetime.now(timezone.utc).isoformat()
+        with _LOCK, self._conn() as conn:
+            prev = conn.execute(
+                "SELECT answer_count FROM active_polls WHERE chat_id = ? ORDER BY created_at DESC LIMIT 1",
+                (chat_id,),
+            ).fetchone()
+            empty_inc = 1 if (prev and int(prev["answer_count"]) == 0) else 0
+
+            row = conn.execute(
+                "SELECT session_current, session_target, empty_poll_streak FROM chats WHERE chat_id = ?",
+                (chat_id,),
+            ).fetchone()
+            cur_num = (int(row["session_current"]) + 1) if row else 1
+            target = max(5, int(row["session_target"])) if row else 25
+            done = cur_num >= target
+            next_cur = 0 if done else cur_num
+            new_empty = (int(row["empty_poll_streak"]) + empty_inc) if (row and empty_inc) else 0
+
+            conn.execute(
+                """
+                UPDATE chats
+                SET last_sent_at = ?,
+                    total_polls_sent = total_polls_sent + 1,
+                    session_current = ?,
+                    empty_poll_streak = ?
+                WHERE chat_id = ?
+                """,
+                (now, next_cur, new_empty, chat_id),
+            )
+            return cur_num, target, done
+
+    def set_chat_sleeping(self, chat_id: int, sleeping: bool = True) -> None:
+        with _LOCK, self._conn() as conn:
+            conn.execute("UPDATE chats SET is_sleeping = ? WHERE chat_id = ?", (1 if sleeping else 0, chat_id))
+
+    def get_all_chat_ids(self) -> list[int]:
+        with _LOCK, self._conn() as conn:
+            return [int(r["chat_id"]) for r in conn.execute("SELECT chat_id FROM chats").fetchall()]
+
+    # ---------- Polls & Answers ----------
+    def save_active_poll(
+        self,
+        poll_id: str,
+        chat_id: int,
+        question_id: str,
+        subject: str,
+        chapter: str,
+        correct_option_id: int,
+        exam_track: str = "NEET",
+        message_id: int = 0,
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with _LOCK, self._conn() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO active_polls
+                (poll_id, chat_id, message_id, question_id, exam_track, subject, chapter, correct_option_id, answer_count, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (poll_id, chat_id, message_id, question_id, exam_track, subject, chapter, correct_option_id, now),
+            )
+
+    def get_poll_by_message(self, chat_id: int, message_id: int) -> dict[str, Any] | None:
+        with _LOCK, self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM active_polls WHERE chat_id = ? AND message_id = ?",
+                (chat_id, message_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def record_poll_answer(
+        self, poll_id: str, user_id: int, option_ids: list[int]
+    ) -> tuple[bool, bool, dict[str, Any] | None]:
+        now = datetime.now(timezone.utc).isoformat()
+        with _LOCK, self._conn() as conn:
+            poll = conn.execute("SELECT * FROM active_polls WHERE poll_id = ?", (poll_id,)).fetchone()
+            if not poll or not option_ids:
+                return False, False, None
+            is_correct = int(option_ids[0]) == int(poll["correct_option_id"])
+            exam_track = poll["exam_track"] or ("JEE" if poll["subject"] == "Mathematics" else "NEET")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO poll_answers (poll_id, chat_id, user_id, exam_track, subject, chapter, is_correct, answered_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        poll_id,
+                        poll["chat_id"],
+                        user_id,
+                        exam_track,
+                        poll["subject"],
+                        poll["chapter"],
+                        1 if is_correct else 0,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                return False, is_correct, dict(poll)
+
+            conn.execute("UPDATE active_polls SET answer_count = answer_count + 1 WHERE poll_id = ?", (poll_id,))
+            conn.execute("UPDATE chats SET empty_poll_streak = 0, is_sleeping = 0 WHERE chat_id = ?", (poll["chat_id"],))
+
+            xp_gain = 10 if is_correct else 2
+            u_row = conn.execute("SELECT weak_chapters_json FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            weak_map = json.loads((u_row["weak_chapters_json"] if u_row else "{}") or "{}")
+            chap_key = f"{poll['subject']}: {poll['chapter']}"
+            if not is_correct:
+                weak_map[chap_key] = int(weak_map.get(chap_key, 0)) + 1
+            elif chap_key in weak_map and weak_map[chap_key] > 1:
+                weak_map[chap_key] -= 1
+
+            conn.execute(
+                """
+                UPDATE users
+                SET xp = MAX(0, xp + ?),
+                    correct_count = correct_count + ?,
+                    wrong_count = wrong_count + ?,
+                    weak_chapters_json = ?
+                WHERE user_id = ?
+                """,
+                (xp_gain, 1 if is_correct else 0, 0 if is_correct else 1, json.dumps(weak_map), user_id),
+            )
+            return True, is_correct, dict(poll)
+
+    # ---------- Mock Tests ----------
+    def save_mock_test(
+        self,
+        user_id: int,
+        stream: str,
+        subject: str,
+        chapter: str,
+        total_questions: int,
+        correct: int,
+        wrong: int,
+        skipped: int,
+        time_taken_sec: int,
+        details: list[dict[str, Any]],
+        ai_diagnosis: str = "",
+    ) -> int:
+        nta_score = correct * config.MARKS_CORRECT + wrong * config.MARKS_WRONG
+        max_score = total_questions * config.MARKS_CORRECT
+        now = datetime.now(timezone.utc).isoformat()
+        with _LOCK, self._conn() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO mock_tests (
+                    user_id, stream, subject, chapter, total_questions,
+                    correct, wrong, skipped, nta_score, max_score,
+                    time_taken_sec, details_json, ai_diagnosis, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id, stream, subject, chapter, total_questions,
+                    correct, wrong, skipped, nta_score, max_score,
+                    time_taken_sec, json.dumps(details, ensure_ascii=False), ai_diagnosis, now,
+                ),
+            )
+            xp_gain = max(5, correct * 10 + wrong * 2)
+            conn.execute(
+                "UPDATE users SET xp = xp + ?, correct_count = correct_count + ?, wrong_count = wrong_count + ? WHERE user_id = ?",
+                (xp_gain, correct, wrong, user_id),
+            )
+            return int(cur.lastrowid)
+
+    def get_latest_mock_test(self, user_id: int) -> dict[str, Any] | None:
+        with _LOCK, self._conn() as conn:
+            row = conn.execute("SELECT * FROM mock_tests WHERE user_id = ? ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+            if not row:
+                return None
+            data = dict(row)
+            data["details"] = json.loads(data.get("details_json") or "[]")
+            return data
+
+    def get_user_subject_stats(self, user_id: int) -> list[dict[str, Any]]:
+        with _LOCK, self._conn() as conn:
+            return [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT subject, COUNT(*) as total, SUM(is_correct) as correct FROM poll_answers WHERE user_id = ? GROUP BY subject ORDER BY total DESC",
+                    (user_id,),
+                ).fetchall()
+            ]
+
+    # ---------- Bookmarks ----------
+    def toggle_bookmark(self, user_id: int, question_id: str) -> bool:
+        now = datetime.now(timezone.utc).isoformat()
+        with _LOCK, self._conn() as conn:
+            exists = conn.execute("SELECT 1 FROM bookmarks WHERE user_id = ? AND question_id = ?", (user_id, question_id)).fetchone()
+            if exists:
+                conn.execute("DELETE FROM bookmarks WHERE user_id = ? AND question_id = ?", (user_id, question_id))
+                return False
+            conn.execute("INSERT INTO bookmarks (user_id, question_id, created_at) VALUES (?, ?, ?)", (user_id, question_id, now))
+            return True
+
+    def get_bookmarks(self, user_id: int, limit: int = 20) -> list[str]:
+        with _LOCK, self._conn() as conn:
+            return [r["question_id"] for r in conn.execute("SELECT question_id FROM bookmarks WHERE user_id = ? ORDER BY created_at DESC LIMIT ?", (user_id, limit)).fetchall()]
+
+    # ---------- Custom Questions ----------
+    def add_custom_questions(self, questions: list[dict[str, Any]], added_by: int = 0) -> int:
+        now = datetime.now(timezone.utc).isoformat()
+        inserted = 0
+        with _LOCK, self._conn() as conn:
+            for q in questions:
+                try:
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO custom_questions
+                        (id, exam, subject, chapter, question, options_json, correct_index,
+                         explanation, year, difficulty, added_by, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            q["id"], q.get("exam", "BOTH"), q["subject"], q.get("chapter", "General"),
+                            q["question"], json.dumps(q["options"], ensure_ascii=False),
+                            int(q["correct_index"]), q.get("explanation", ""), str(q.get("year", "")),
+                            q.get("difficulty", "Medium"), added_by, now,
+                        ),
+                    )
+                    inserted += 1
+                except Exception:
+                    continue
+        return inserted
+
+    def get_custom_questions(self) -> list[dict[str, Any]]:
+        with _LOCK, self._conn() as conn:
+            return [
+                {
+                    "id": r["id"], "exam": r["exam"], "subject": r["subject"], "chapter": r["chapter"],
+                    "question": r["question"], "options": json.loads(r["options_json"]),
+                    "correct_index": int(r["correct_index"]), "explanation": r["explanation"],
+                    "year": r["year"], "difficulty": r["difficulty"],
+                }
+                for r in conn.execute("SELECT * FROM custom_questions").fetchall()
+            ]
+
+    # ---------- Separate NEET & JEE Leaderboards + Daily Universal Top 50 ----------
+    def get_global_leaderboard(self, limit: int = 10, track: str = "ALL") -> list[dict[str, Any]]:
+        with _LOCK, self._conn() as conn:
+            if track in ("NEET", "JEE"):
+                rows = conn.execute(
+                    """
+                    SELECT u.user_id, u.username, u.full_name, u.stream, u.xp, u.streak_days,
+                           COUNT(pa.id) AS total_ans,
+                           SUM(pa.is_correct) AS correct_ans,
+                           (COUNT(pa.id) - SUM(pa.is_correct)) AS wrong_ans,
+                           (SUM(pa.is_correct) * 4 - (COUNT(pa.id) - SUM(pa.is_correct))) AS nta_score
+                    FROM poll_answers pa
+                    JOIN users u ON u.user_id = pa.user_id
+                    WHERE u.is_banned = 0 AND pa.exam_track = ?
+                    GROUP BY pa.user_id
+                    ORDER BY nta_score DESC, correct_ans DESC
+                    LIMIT ?
+                    """,
+                    (track, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT user_id, username, full_name, stream, xp, correct_count AS correct_ans,
+                           wrong_count AS wrong_ans, streak_days,
+                           (correct_count * 4 - wrong_count) AS nta_score
+                    FROM users
+                    WHERE is_banned = 0 AND xp > 0
+                    ORDER BY xp DESC, correct_count DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_daily_universal_leaderboard(self, limit: int = 50, track: str = "ALL") -> list[dict[str, Any]]:
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+        with _LOCK, self._conn() as conn:
+            if track in ("NEET", "JEE"):
+                rows = conn.execute(
+                    """
+                    SELECT u.user_id, u.username, u.full_name, u.stream,
+                           COUNT(pa.id) AS total_ans,
+                           SUM(pa.is_correct) AS correct_ans,
+                           (COUNT(pa.id) - SUM(pa.is_correct)) AS wrong_ans,
+                           (SUM(pa.is_correct) * 4 - (COUNT(pa.id) - SUM(pa.is_correct))) AS nta_score
+                    FROM poll_answers pa
+                    JOIN users u ON u.user_id = pa.user_id
+                    WHERE pa.answered_at >= ? AND pa.exam_track = ?
+                    GROUP BY pa.user_id
+                    ORDER BY nta_score DESC, correct_ans DESC
+                    LIMIT ?
+                    """,
+                    (cutoff, track, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT u.user_id, u.username, u.full_name, u.stream,
+                           COUNT(pa.id) AS total_ans,
+                           SUM(pa.is_correct) AS correct_ans,
+                           (COUNT(pa.id) - SUM(pa.is_correct)) AS wrong_ans,
+                           (SUM(pa.is_correct) * 4 - (COUNT(pa.id) - SUM(pa.is_correct))) AS nta_score
+                    FROM poll_answers pa
+                    JOIN users u ON u.user_id = pa.user_id
+                    WHERE pa.answered_at >= ?
+                    GROUP BY pa.user_id
+                    ORDER BY nta_score DESC, correct_ans DESC
+                    LIMIT ?
+                    """,
+                    (cutoff, limit),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_chat_leaderboard(
+        self, chat_id: int, limit: int = 10, last_24h: bool = False, track: str = "ALL"
+    ) -> list[dict[str, Any]]:
+        clauses = ["pa.chat_id = ?"]
+        params: list[Any] = [chat_id]
+        if last_24h:
+            clauses.append("pa.answered_at >= ?")
+            params.append((datetime.now(timezone.utc) - timedelta(hours=24)).isoformat())
+        if track in ("NEET", "JEE"):
+            clauses.append("pa.exam_track = ?")
+            params.append(track)
+        params.append(limit)
+        where_sql = " AND ".join(clauses)
+        with _LOCK, self._conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT u.user_id, u.username, u.full_name,
+                       COUNT(pa.id) AS total_ans,
+                       SUM(pa.is_correct) AS correct_ans,
+                       (COUNT(pa.id) - SUM(pa.is_correct)) AS wrong_ans,
+                       (SUM(pa.is_correct) * 4 - (COUNT(pa.id) - SUM(pa.is_correct))) AS nta_score
+                FROM poll_answers pa
+                JOIN users u ON u.user_id = pa.user_id
+                WHERE {where_sql}
+                GROUP BY pa.user_id
+                ORDER BY nta_score DESC, correct_ans DESC
+                LIMIT ?
+                """,
+                tuple(params),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_user_ranks(self, user_id: int) -> tuple[int, int]:
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+        with _LOCK, self._conn() as conn:
+            g_rows = conn.execute("SELECT user_id FROM users WHERE xp > 0 ORDER BY xp DESC, correct_count DESC").fetchall()
+            global_rank = next((i for i, r in enumerate(g_rows, 1) if int(r["user_id"]) == user_id), 0)
+            d_rows = conn.execute(
+                """
+                SELECT user_id, (SUM(is_correct) * 4 - (COUNT(id) - SUM(is_correct))) AS pts
+                FROM poll_answers WHERE answered_at >= ?
+                GROUP BY user_id ORDER BY pts DESC
+                """,
+                (cutoff,),
+            ).fetchall()
+            daily_rank = next((i for i, r in enumerate(d_rows, 1) if int(r["user_id"]) == user_id), 0)
+            return global_rank, daily_rank
+
+    def get_bot_stats(self) -> dict[str, int]:
+        with _LOCK, self._conn() as conn:
+            return {
+                "users": conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],
+                "chats": conn.execute("SELECT COUNT(*) FROM chats").fetchone()[0],
+                "auto_chats": conn.execute("SELECT COUNT(*) FROM chats WHERE auto_enabled = 1").fetchone()[0],
+                "polls": conn.execute("SELECT COUNT(*) FROM active_polls").fetchone()[0],
+                "answers": conn.execute("SELECT COUNT(*) FROM poll_answers").fetchone()[0],
+                "mocks": conn.execute("SELECT COUNT(*) FROM mock_tests").fetchone()[0],
+                "custom_questions": conn.execute("SELECT COUNT(*) FROM custom_questions").fetchone()[0],
+                "mongo_active": 1 if self.mongo.enabled else 0,
+            }
+
+
+db = Database()
