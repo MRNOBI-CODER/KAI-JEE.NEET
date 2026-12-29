@@ -29,6 +29,12 @@ OWNER_IDS: set[int] = {
 if OWNER_ID:
     OWNER_IDS.add(OWNER_ID)
 
+ALIZA_USER_IDS: set[int] = {
+    int(uid.strip())
+    for uid in os.getenv("ALIZA_USER_IDS", "").split(",")
+    if uid.strip().isdigit()
+}
+
 SUDO_USERS: set[int] = {
     int(uid.strip())
     for uid in os.getenv("SUDO_USERS", "").split(",")
