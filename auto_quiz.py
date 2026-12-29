@@ -53,18 +53,20 @@ async def send_quiz_poll_to_chat(
         q.get("explanation") or f"Correct: {options[q['correct_index']]}", 195
     )
 
-    open_period = max(15, min(600, int(poll_timer)))
+    raw_timer = int(poll_timer) if poll_timer is not None else 0
+    poll_kwargs = dict(
+        chat_id=chat_id,
+        question=poll_question,
+        options=options,
+        type=Poll.QUIZ,
+        correct_option_id=int(q["correct_index"]),
+        explanation=explanation,
+        is_anonymous=False,
+    )
+    if raw_timer > 0:
+        poll_kwargs["open_period"] = max(15, min(600, raw_timer))
     try:
-        msg = await bot.send_poll(
-            chat_id=chat_id,
-            question=poll_question,
-            options=options,
-            type=Poll.QUIZ,
-            correct_option_id=int(q["correct_index"]),
-            explanation=explanation,
-            is_anonymous=False,
-            open_period=open_period,
-        )
+        msg = await bot.send_poll(**poll_kwargs)
         if msg and msg.poll:
             db.save_active_poll(
                 poll_id=msg.poll.id,
