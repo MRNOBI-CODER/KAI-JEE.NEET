@@ -205,10 +205,12 @@ async def _sticker_or_gif_router(update: Update, context) -> None:
         cfg = db.get_chat(chat.id) or {}
         if not cfg.get("natural_chat_enabled", 1):
             return
-        # In groups, ONLY reply when someone directly replies to KAI with a sticker/GIF (zero random spam)
         replied = msg.reply_to_message
         is_reply_to_bot = bool(replied and replied.from_user and replied.from_user.id == context.bot.id)
-        if not is_reply_to_bot:
+        from quiz_handlers import LAST_KAI_INTERACTION
+        import time as _t
+        recent_convo = (_t.monotonic() - LAST_KAI_INTERACTION.get((chat.id, user.id), 0.0)) < 90.0
+        if not (is_reply_to_bot or recent_convo):
             return
 
     try:
@@ -237,12 +239,30 @@ async def _sticker_or_gif_router(update: Update, context) -> None:
         is_gif=bool(msg.animation and not msg.sticker),
     )
     if reply_text:
+        from quiz_handlers import LAST_KAI_INTERACTION
+        import time as _t
+        LAST_KAI_INTERACTION[(chat.id, user.id)] = _t.monotonic()
         db.append_student_chat(user.id, "user", f"[Sent {'GIF' if msg.animation and not msg.sticker else 'sticker'} {emoji or ''}]".strip())
         db.append_student_chat(user.id, "kai", reply_text)
         try:
             await msg.reply_text(md_to_tg_html(reply_text[:1000]), parse_mode=ParseMode.HTML)
         except Exception:
             pass
+        # Also respond with a smart/cool/occasionally cute sticker from KAI's bank when available
+        if db.get_sticker_bank():
+            from sticker_brain import pick_smart_sticker
+            try:
+                fid = await pick_smart_sticker(
+                    chat.id,
+                    f"[User sent sticker {emoji or ''}]",
+                    reply_text,
+                    cooldown_sec=35,
+                    prefer_send=True,
+                )
+                if fid:
+                    await msg.reply_sticker(sticker=fid)
+            except Exception:
+                pass
 
 def main() -> None:
     if not config.BOT_TOKEN:
