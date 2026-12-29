@@ -322,6 +322,73 @@ class Database:
         self.set_setting(key, json.dumps(pool))
         return len(pool)
 
+
+    # ---------- Smart Sticker Bank (OLIVIA-style Owner View & Curation) ----------
+    def get_sticker_bank(self) -> list[dict[str, Any]]:
+        raw = self.get_setting("kai_sticker_bank", "[]")
+        try:
+            arr = json.loads(raw)
+            return [x for x in arr if isinstance(x, dict) and x.get("file_id")] if isinstance(arr, list) else []
+        except Exception:
+            return []
+
+    def add_smart_sticker(
+        self,
+        file_id: str,
+        file_unique_id: str,
+        emoji: str = "",
+        set_name: str = "manual",
+        description: str = "",
+        source: str = "manual",
+    ) -> int:
+        bank = self.get_sticker_bank()
+        for item in bank:
+            if item.get("file_id") == file_id or (file_unique_id and item.get("file_unique_id") == file_unique_id):
+                return len(bank)
+        bank.append({
+            "file_id": file_id,
+            "file_unique_id": file_unique_id,
+            "emoji": emoji or "",
+            "set_name": set_name or "manual",
+            "description": (description or "")[:200],
+            "source": source,
+            "added_at": datetime.now(timezone.utc).isoformat(),
+        })
+        self.set_setting("kai_sticker_bank", json.dumps(bank))
+        return len(bank)
+
+    def list_sticker_packs(self) -> list[tuple[str, int]]:
+        counts: dict[str, int] = {}
+        for item in self.get_sticker_bank():
+            pname = item.get("set_name") or "manual"
+            counts[pname] = counts.get(pname, 0) + 1
+        return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+
+    def delete_sticker_pack(self, pack_name: str) -> int:
+        target = (pack_name or "").strip().lower()
+        bank = self.get_sticker_bank()
+        kept = [x for x in bank if (x.get("set_name") or "").strip().lower() != target]
+        removed = len(bank) - len(kept)
+        if removed:
+            self.set_setting("kai_sticker_bank", json.dumps(kept))
+        return removed
+
+    def clear_smart_stickers(self, source_only: str | None = None) -> int:
+        bank = self.get_sticker_bank()
+        if source_only:
+            kept = [x for x in bank if x.get("source") != source_only]
+        else:
+            kept = []
+        removed = len(bank) - len(kept)
+        self.set_setting("kai_sticker_bank", json.dumps(kept))
+        return removed
+
+    def get_auto_learn_stickers(self) -> bool:
+        return self.get_setting("auto_learn_stickers", "0") == "1"
+
+    def set_auto_learn_stickers(self, enabled: bool) -> None:
+        self.set_setting("auto_learn_stickers", "1" if enabled else "0")
+
     # ---------- Sudo ----------
     def is_sudo(self, user_id: int) -> bool:
         if user_id in config.OWNER_IDS:
