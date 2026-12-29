@@ -39,6 +39,7 @@ from quiz_handlers import (
     chapter_cmd,
     dailytop_cmd,
     genquiz_cmd,
+    exams_cmd,
     help_cmd,
     jee_cmd,
     leaderboard_cmd,
@@ -197,58 +198,74 @@ async def _sticker_or_gif_router(update: Update, context) -> None:
     from telegram.constants import ChatAction, ParseMode
     from ai_engine import reply_to_sticker_with_vision
     from database import db
+    from intent_router import get_sticker_reply
+    from logger_utils import send_error_log
     from ui_helpers import md_to_tg_html
 
-    db.touch_user_activity(user.id, chat.id)
-    is_group = chat.type in ("group", "supergroup")
-    if is_group:
-        cfg = db.get_chat(chat.id) or {}
-        if not cfg.get("natural_chat_enabled", 1):
-            return
-        replied = msg.reply_to_message
-        is_reply_to_bot = bool(replied and replied.from_user and replied.from_user.id == context.bot.id)
-        from quiz_handlers import LAST_KAI_INTERACTION
-        import time as _t
-        recent_convo = (_t.monotonic() - LAST_KAI_INTERACTION.get((chat.id, user.id), 0.0)) < 90.0
-        if not (is_reply_to_bot or recent_convo):
-            return
-
     try:
-        await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
-    except Exception:
-        pass
+        db.touch_user_activity(user.id, chat.id)
+        is_group = chat.type in ("group", "supergroup")
+        if is_group:
+            cfg = db.get_chat(chat.id) or {}
+            if not cfg.get("natural_chat_enabled", 1):
+                return
+            replied = msg.reply_to_message
+            is_reply_to_bot = bool(replied and replied.from_user and replied.from_user.id == context.bot.id)
+            from quiz_handlers import LAST_KAI_INTERACTION
+            import time as _t
+            recent_convo = (_t.monotonic() - LAST_KAI_INTERACTION.get((chat.id, user.id), 0.0)) < 90.0
+            if not (is_reply_to_bot or recent_convo):
+                return
 
-    if msg.sticker and db.get_auto_learn_stickers():
-        from sticker_brain import learn_single_sticker
-        asyncio.create_task(learn_single_sticker(context.bot, msg.sticker, source="auto", force_save=False))
+        try:
+            await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+        except Exception:
+            pass
 
-    emoji = msg.sticker.emoji if msg.sticker else None
-    set_name = msg.sticker.set_name if msg.sticker else None
-    media_bytes, mime = await _fetch_sticker_or_gif_bytes(context.bot, msg)
+        if msg.sticker and db.get_auto_learn_stickers():
+            from sticker_brain import learn_single_sticker
+            asyncio.create_task(learn_single_sticker(context.bot, msg.sticker, source="auto", force_save=False))
 
-    db.upsert_user(user.id, user.username or "", user.full_name)
-    mem = db.get_student_memory_context(user.id)
-    reply_text = await reply_to_sticker_with_vision(
-        sticker_bytes=media_bytes,
-        mime=mime,
-        emoji=emoji,
-        set_name=set_name,
-        student_mem=mem,
-        user_id=user.id,
-        is_group=is_group,
-        is_gif=bool(msg.animation and not msg.sticker),
-    )
-    if reply_text:
+        emoji = msg.sticker.emoji if msg.sticker else None
+        set_name = msg.sticker.set_name if msg.sticker else None
+        media_bytes, mime = await _fetch_sticker_or_gif_bytes(context.bot, msg)
+
+        db.upsert_user(user.id, user.username or "", user.full_name)
+        mem = db.get_student_memory_context(user.id)
+        reply_text = ""
+        try:
+            reply_text = await asyncio.wait_for(
+                reply_to_sticker_with_vision(
+                    sticker_bytes=media_bytes,
+                    mime=mime,
+                    emoji=emoji,
+                    set_name=set_name,
+                    student_mem=mem,
+                    user_id=user.id,
+                    is_group=is_group,
+                    is_gif=bool(msg.animation and not msg.sticker),
+                ),
+                timeout=18.0,
+            ) or ""
+        except Exception as ai_exc:
+            logger.warning("Sticker AI reply failed: %s", ai_exc)
+            asyncio.create_task(send_error_log(context.bot, "sticker_ai_reply", ai_exc, chat_id=chat.id, user_id=user.id))
+
+        if not reply_text.strip():
+            reply_text = get_sticker_reply(emoji)
+
         from quiz_handlers import LAST_KAI_INTERACTION
         import time as _t
         LAST_KAI_INTERACTION[(chat.id, user.id)] = _t.monotonic()
         db.append_student_chat(user.id, "user", f"[Sent {'GIF' if msg.animation and not msg.sticker else 'sticker'} {emoji or ''}]".strip())
         db.append_student_chat(user.id, "kai", reply_text)
+
         try:
             await msg.reply_text(md_to_tg_html(reply_text[:1000]), parse_mode=ParseMode.HTML)
         except Exception:
-            pass
-        # Also respond with a smart/cool/occasionally cute sticker from KAI's bank when available
+            await msg.reply_text(reply_text[:1000])
+
+        # Naturally send a matching sticker back from KAI's curated Sticker Bank
         if db.get_sticker_bank():
             from sticker_brain import pick_smart_sticker
             try:
@@ -256,13 +273,65 @@ async def _sticker_or_gif_router(update: Update, context) -> None:
                     chat.id,
                     f"[User sent sticker {emoji or ''}]",
                     reply_text,
-                    cooldown_sec=35,
+                    cooldown_sec=30,
                     prefer_send=True,
                 )
                 if fid:
                     await msg.reply_sticker(sticker=fid)
+            except Exception as st_exc:
+                logger.debug("Sticker-back send skipped: %s", st_exc)
+    except Exception as exc:
+        logger.exception("Unhandled error in _sticker_or_gif_router")
+        await send_error_log(context.bot, "_sticker_or_gif_router", exc, chat_id=chat.id, user_id=user.id)
+
+
+async def _global_error_handler(update: object, context) -> None:
+    """Catch ANY unhandled exception across KAI and report it cleanly to Logger Group / Owner DM."""
+    exc = getattr(context, "error", None)
+    if not exc:
+        return
+    logger.error("Unhandled Telegram exception: %s", exc, exc_info=exc)
+    chat_id = None
+    user_id = None
+    if isinstance(update, Update):
+        if update.effective_chat:
+            chat_id = update.effective_chat.id
+        if update.effective_user:
+            user_id = update.effective_user.id
+    try:
+        from logger_utils import send_error_log
+        await send_error_log(context.bot, "global_error_handler", exc, chat_id=chat_id, user_id=user_id)
+    except Exception:
+        pass
+
+
+async def _daily_exam_pulse_job(context) -> None:
+    """Daily NEET/JEE Countdown + Egoist KAI Motivation drop for active auto-quiz study groups."""
+    from ai_engine import generate_daily_exam_pulse
+    from database import db
+    from telegram.constants import ParseMode
+    from ui_helpers import md_to_tg_html
+
+    try:
+        chats = db.get_auto_enabled_chats()
+        if not chats:
+            return
+        msg_text = await generate_daily_exam_pulse()
+        if not msg_text:
+            return
+        html_msg = md_to_tg_html(msg_text[:1200])
+        for cfg in chats:
+            cid = cfg.get("chat_id")
+            if not cid:
+                continue
+            try:
+                await context.bot.send_message(chat_id=cid, text=html_msg, parse_mode=ParseMode.HTML)
+                await asyncio.sleep(0.5)
             except Exception:
-                pass
+                continue
+    except Exception as exc:
+        logger.warning("Daily exam pulse failed: %s", exc)
+
 
 def main() -> None:
     if not config.BOT_TOKEN:
@@ -281,6 +350,7 @@ def main() -> None:
     # Core & Exam Track Commands
     application.add_handler(CommandHandler("start", start_cmd))
     application.add_handler(CommandHandler("help", help_cmd))
+    application.add_handler(CommandHandler("exams", exams_cmd))
     application.add_handler(CommandHandler("ping", ping_cmd))
     application.add_handler(CommandHandler("neet", neet_cmd))
     application.add_handler(CommandHandler("jee", jee_cmd))
@@ -335,6 +405,10 @@ def main() -> None:
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message_router))
 
     logger.info("Starting %s polling...", config.BOT_NAME)
+    application.add_error_handler(_global_error_handler)
+    if application.job_queue:
+        from datetime import time as _dtime, timezone as _tz, timedelta as _td
+        application.job_queue.run_daily(_daily_exam_pulse_job, time=_dtime(hour=8, minute=30, tzinfo=_tz(_td(hours=5, minutes=30))), name="kai_daily_exam_pulse")
     application.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
 
