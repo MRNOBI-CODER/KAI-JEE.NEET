@@ -44,7 +44,7 @@ from sticker_brain import extract_sticker_pack_name, import_sticker_pack, pick_s
 from logger_utils import send_log
 from humanizer import chunk_casual_reply, compute_typing_delay
 from reality_engine import get_exam_countdowns
-from ui_helpers import accuracy_pct, esc, md_to_tg_html, progress_bar, sc, styled_btn, truncate_poll_text
+from ui_helpers import safe_edit_msg, accuracy_pct, esc, md_to_tg_html, progress_bar, sc, styled_btn, truncate_poll_text
 
 logger = logging.getLogger(__name__)
 
@@ -1448,14 +1448,14 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
                 db.mark_chat_poll_sent(chat.id)
             return
         await query.answer("Configuration updated.")
-        await query.message.edit_text(_gc_setup_text(cfg), parse_mode=ParseMode.HTML, reply_markup=_gc_setup_keyboard(cfg))
+        await safe_edit_msg(query.message, _gc_setup_text(cfg), parse_mode=ParseMode.HTML, reply_markup=_gc_setup_keyboard(cfg))
         return
 
     # Separate NEET / JEE Leaderboard Switching
     if data.startswith("gclb:"):
         track = data.split(":", 1)[1]
         await query.answer()
-        await query.message.edit_text(
+        await safe_edit_msg(query.message, 
             _format_group_leaderboard_text(query.message.chat_id, track),
             parse_mode=ParseMode.HTML,
             reply_markup=_lb_keyboard(is_group=True),
@@ -1470,7 +1470,7 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
             f"<b>#{i}</b> {esc(r['full_name'])} — <code>{r['nta_score']} pts</code>"
             for i, r in enumerate(rows, 1)
         ]
-        await query.message.edit_text(
+        await safe_edit_msg(query.message, 
             f"<b>{sc(f'GLOBAL STANDINGS • {track}')}</b>\n──────────────────────\n"
             + ("\n".join(lines) if lines else "<i>No scores recorded on this track yet.</i>"),
             parse_mode=ParseMode.HTML,
@@ -1544,14 +1544,14 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
                 return
         await query.answer("Verified! Welcome to KAI.")
         try:
-            await query.message.edit_text(_home_text(user_row), parse_mode=ParseMode.HTML, reply_markup=_home_keyboard(user_row.get("stream", "NEET")))
+            await safe_edit_msg(query.message, _home_text(user_row), parse_mode=ParseMode.HTML, reply_markup=_home_keyboard(user_row.get("stream", "NEET")))
         except TelegramError:
             pass
         return
 
     if data == "menu:home":
         await query.answer()
-        await query.message.edit_text(_home_text(user_row), parse_mode=ParseMode.HTML, reply_markup=_home_keyboard(user_row.get("stream", "NEET")))
+        await safe_edit_msg(query.message, _home_text(user_row), parse_mode=ParseMode.HTML, reply_markup=_home_keyboard(user_row.get("stream", "NEET")))
         return
 
     if data == "act:switch_stream":
@@ -1560,7 +1560,7 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
         db.set_user_stream(user.id, nxt)
         user_row["stream"] = nxt
         await query.answer(f"Track set to {nxt}")
-        await query.message.edit_text(_home_text(user_row), parse_mode=ParseMode.HTML, reply_markup=_home_keyboard(nxt))
+        await safe_edit_msg(query.message, _home_text(user_row), parse_mode=ParseMode.HTML, reply_markup=_home_keyboard(nxt))
         return
 
     if data in ("act:quick_poll", "act:poll_neet", "act:poll_jee", "act:pyq_poll"):
@@ -1584,7 +1584,7 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
                 [styled_btn(sc("Back"), callback_data="menu:home")],
             ]
         )
-        await query.message.edit_text(f"<b>{sc('SELECT NTA MOCK TEST')}</b>\nScoring: +4 Correct · -1 Wrong · PDF Report included.", parse_mode=ParseMode.HTML, reply_markup=kb)
+        await safe_edit_msg(query.message, f"<b>{sc('SELECT NTA MOCK TEST')}</b>\nScoring: +4 Correct · -1 Wrong · PDF Report included.", parse_mode=ParseMode.HTML, reply_markup=kb)
         return
 
     if data.startswith("start_mock:"):
@@ -1639,7 +1639,7 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
                 [styled_btn(sc("Back"), callback_data="menu:home")],
             ]
         )
-        await query.message.edit_text(f"<b>{sc('CHAPTER PRACTICE')}</b>\nChoose a subject:", parse_mode=ParseMode.HTML, reply_markup=kb)
+        await safe_edit_msg(query.message, f"<b>{sc('CHAPTER PRACTICE')}</b>\nChoose a subject:", parse_mode=ParseMode.HTML, reply_markup=kb)
         return
 
     if data.startswith("chap_subj:"):
@@ -1648,7 +1648,7 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
         chaps = engine.get_chapters(subj)[:12]
         rows = [[styled_btn(f"{ch[:32]} ({cnt})", callback_data=f"chap_run:{subj}:{i}")] for i, (ch, cnt) in enumerate(chaps)]
         rows.append([styled_btn(sc("Back"), callback_data="act:chapters")])
-        await query.message.edit_text(f"<b>{sc(subj)} • {sc('CHAPTERS')}</b>\nSelect a chapter for a 5-question drill:", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
+        await safe_edit_msg(query.message, f"<b>{sc(subj)} • {sc('CHAPTERS')}</b>\nSelect a chapter for a 5-question drill:", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
         return
 
     if data.startswith("chap_run:"):
@@ -1678,7 +1678,7 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
         await query.answer()
         rows = db.get_global_leaderboard(limit=10)
         lines = [f"<b>#{i}</b> {esc(r['full_name'])} [{r['stream']}] — <code>{r['xp']} XP</code>" for i, r in enumerate(rows, 1)]
-        await query.message.edit_text(
+        await safe_edit_msg(query.message, 
             f"<b>{sc('GLOBAL STANDINGS')}</b>\n──────────────────────\n" + ("\n".join(lines) or "<i>No scores yet.</i>"),
             parse_mode=ParseMode.HTML,
             reply_markup=_lb_keyboard(is_group=False),
@@ -1689,7 +1689,7 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
         await query.answer()
         mem = db.get_student_memory_context(user.id)
         g_rank, d_rank = db.get_user_ranks(user.id)
-        await query.message.edit_text(
+        await safe_edit_msg(query.message, 
             f"<b>{sc('ASPIRANT PROFILE')}</b>\n"
             f"<b>Name:</b> {esc(user_row['full_name'])}\n"
             f"<b>Track:</b> {user_row['stream']} · <b>Streak:</b> {user_row['streak_days']}d\n"
@@ -1703,7 +1703,7 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if data == "act:auto_help":
         await query.answer()
-        await query.message.edit_text(
+        await safe_edit_msg(query.message, 
             f"<b>{sc('GROUP AUTO-QUIZ SETUP')}</b>\n\n"
             "1. Add KAI to any NEET or JEE Group Chat and grant Poll permissions.\n"
             "2. KAI automatically posts an Admin-Only Setup Panel (or run <code>/settings</code> anytime).\n"
@@ -1990,3 +1990,117 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     if len(clean_ans) < 320 and db.get_sticker_bank():
         asyncio.create_task(_maybe_send_curated_sticker())
+
+
+# ---------- Auto-DM on Group Join Request / Member Join / Member Leave ----------
+async def group_join_request_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """When KAI is Admin and someone sends a Join Request to a GC/Channel, Telegram allows direct Auto-DM."""
+    req = update.chat_join_request
+    if not req or not req.from_user or req.from_user.is_bot:
+        return
+    user = req.from_user
+    chat = req.chat
+    db.upsert_user(user.id, user.username or "", user.full_name)
+    group_title = esc(chat.title or "Study Arena")
+    mention = f'<a href="tg://user?id={user.id}">{esc(user.full_name or "Aspirant")}</a>'
+    text = (
+        f"<b>{sc('KAI • Study Arena Invite')}</b>\n"
+        f"──────────────────────\n"
+        f"Hey {mention}, tumhari join request <b>{group_title}</b> ke liye mil gayi hai.\n\n"
+        f"Jab tak admin approve kare, time waste mat kar — yahin DM mein koi bhi <b>NEET/JEE doubt, photo, PDF, ya PYQ</b> bhej de, ya neeche se instant drill start kar 💀"
+    )
+    kb = InlineKeyboardMarkup(
+        [
+            [
+                styled_btn(sc("Instant Poll"), callback_data="act:quick_poll", style="success"),
+                styled_btn(sc("Open KAI Hub"), callback_data="menu:home", style="primary"),
+            ]
+        ]
+    )
+    try:
+        await context.bot.send_message(
+            chat_id=user.id,
+            text=text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+            disable_web_page_preview=True,
+        )
+    except TelegramError:
+        pass
+
+
+async def group_member_change_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Auto-DM members when they join or leave a GC where KAI is Admin (succeeds for users who have started KAI)."""
+    cm = update.chat_member
+    if not cm or not cm.chat or not cm.new_chat_member:
+        return
+    user = cm.new_chat_member.user
+    if not user or user.is_bot:
+        return
+    chat = cm.chat
+    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        return
+
+    old_st = cm.old_chat_member.status if cm.old_chat_member else ChatMemberStatus.LEFT
+    new_st = cm.new_chat_member.status
+    group_title = esc(chat.title or "Study Group")
+    mention = f'<a href="tg://user?id={user.id}">{esc(user.full_name or "Aspirant")}</a>'
+
+    # Case A: User joined the group
+    if old_st in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED) and new_st in (
+        ChatMemberStatus.MEMBER,
+        ChatMemberStatus.RESTRICTED,
+    ):
+        db.upsert_user(user.id, user.username or "", user.full_name)
+        text = (
+            f"<b>{sc('KAI • Welcome To The Arena')}</b>\n"
+            f"──────────────────────\n"
+            f"Welcome {mention} to <b>{group_title}</b>.\n\n"
+            f"Group mein daily NTA polls chalte rahenge — aur personal doubts, PDFs, ya weak chapter revision ke liye mujhe seedha yahin DM mein ping kar dena."
+        )
+        kb = InlineKeyboardMarkup(
+            [
+                [
+                    styled_btn(sc("Instant Poll"), callback_data="act:quick_poll", style="success"),
+                    styled_btn(sc("Open KAI Hub"), callback_data="menu:home", style="primary"),
+                ]
+            ]
+        )
+        try:
+            await context.bot.send_message(
+                chat_id=user.id,
+                text=text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=kb,
+                disable_web_page_preview=True,
+            )
+        except TelegramError:
+            pass
+        return
+
+    # Case B: User voluntarily left the group (ignore bans/kicks)
+    if old_st in (
+        ChatMemberStatus.MEMBER,
+        ChatMemberStatus.RESTRICTED,
+        ChatMemberStatus.ADMINISTRATOR,
+    ) and new_st == ChatMemberStatus.LEFT:
+        text = (
+            f"<b>{sc('KAI • Arena Check-In')}</b>\n"
+            f"──────────────────────\n"
+            f"<b>{group_title}</b> chhod diya, {mention}? Koi baat nahi — crowd se zyada focus matter karta hai.\n\n"
+            f"Exam kisi ka wait nahi karta 💀 Solo grind karna ho, koi doubt/PDF solve karwana ho, ya wapas join karna ho — main yahin hoon."
+        )
+        rows = []
+        if getattr(chat, "username", None):
+            rows.append([styled_btn(sc("Rejoin Group"), url=f"https://t.me/{chat.username}", style="success")])
+        rows.append([styled_btn(sc("Solo Study Mode"), callback_data="menu:home", style="primary")])
+        try:
+            await context.bot.send_message(
+                chat_id=user.id,
+                text=text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup(rows),
+                disable_web_page_preview=True,
+            )
+        except TelegramError:
+            pass
