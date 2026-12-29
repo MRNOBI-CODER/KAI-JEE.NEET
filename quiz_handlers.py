@@ -378,6 +378,18 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat = update.effective_chat
     if not user or not chat:
         return
+    # Optional Owner-set Start Sticker intro animation (like DUKEY: plays ~1.8s then vanishes cleanly)
+    start_st = db.get_setting("start_sticker", "")
+    if start_st and update.effective_message:
+        try:
+            st_msg = await update.effective_message.reply_sticker(sticker=start_st)
+            await asyncio.sleep(1.8)
+            try:
+                await st_msg.delete()
+            except TelegramError:
+                pass
+        except TelegramError:
+            pass
     user_row = db.upsert_user(user.id, user.username or "", user.full_name)
     ref_welcome_note = ""
     if chat.type == ChatType.PRIVATE and context.args:
