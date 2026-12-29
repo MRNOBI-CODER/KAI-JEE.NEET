@@ -103,9 +103,12 @@ async def _check_access(update: Update, context: ContextTypes.DEFAULT_TYPE, enfo
     fsub_channels = db.get_force_sub_list()
     is_private = update.effective_chat and update.effective_chat.type == ChatType.PRIVATE
     if fsub_channels and not is_privileged and (is_private or enforce_gc):
+        statuses = await asyncio.gather(
+            *(_is_user_joined_fsub(context.bot, ch, user.id) for ch in fsub_channels)
+        )
         missing: list[tuple[str, str]] = []
-        for ch in fsub_channels:
-            if not await _is_user_joined_fsub(context.bot, ch, user.id):
+        for ch, ok_joined in zip(fsub_channels, statuses):
+            if not ok_joined:
                 target, join_url = _normalize_fsub_target(ch)
                 label = str(target) if isinstance(target, str) else "Official Channel"
                 missing.append((label, join_url))
@@ -294,7 +297,17 @@ async def bot_added_to_group_handler(update: Update, context: ContextTypes.DEFAU
         ChatMemberStatus.ADMINISTRATOR,
     ):
         cfg = db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
-        await send_log(context.bot, "NEW GROUP ADDED", f"• <b>Group:</b> {esc(chat.title or str(chat.id))}\n• <b>ID:</b> <code>{chat.id}</code>")
+        actor = my_member.from_user
+        by_str = f"{esc(actor.full_name)} (<code>{actor.id}</code>)" if actor else "Unknown"
+        asyncio.create_task(
+            send_log(
+                context.bot,
+                "BOT ADDED TO GROUP",
+                f"• <b>Group:</b> {esc(chat.title or str(chat.id))}\n"
+                f"• <b>Chat ID:</b> <code>{chat.id}</code>\n"
+                f"• <b>Added By:</b> {by_str}",
+            )
+        )
         declaration = await generate_group_entry_declaration(chat.title or "this group")
         combined = f"{esc(declaration)}\n\n{_gc_setup_text(cfg)}"
         welcome_media = db.get_welcome_media()
@@ -324,6 +337,23 @@ async def bot_added_to_group_handler(update: Update, context: ContextTypes.DEFAU
                 pass  # Pin skipped gracefully if KAI isn't admin with pin rights yet
         except TelegramError:
             pass
+    elif old_status in (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR) and new_status in (
+        ChatMemberStatus.LEFT,
+        ChatMemberStatus.BANNED,
+    ):
+        db.configure_auto_quiz(chat.id, enabled=False)
+        actor = my_member.from_user
+        by_str = f"{esc(actor.full_name)} (<code>{actor.id}</code>)" if actor else "Unknown"
+        action_word = "KICKED / BANNED" if new_status == ChatMemberStatus.BANNED else "REMOVED / LEFT"
+        asyncio.create_task(
+            send_log(
+                context.bot,
+                f"BOT {action_word}",
+                f"• <b>Group:</b> {esc(chat.title or str(chat.id))}\n"
+                f"• <b>Chat ID:</b> <code>{chat.id}</code>\n"
+                f"• <b>By:</b> {by_str}",
+            )
+        )
 
 
 async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -352,6 +382,17 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_row = db.upsert_user(user.id, user.username or "", user.full_name)
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
         db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
+    else:
+        uname = f"@{user.username}" if user.username else "No Username"
+        asyncio.create_task(
+            send_log(
+                context.bot,
+                "USER STARTED BOT",
+                f"• <b>User:</b> {esc(user.full_name)} ({esc(uname)})\n"
+                f"• <b>User ID:</b> <code>{user.id}</code>\n"
+                f"• <b>Track:</b> {user_row.get('stream', 'NEET')}",
+            )
+        )
 
     text = _home_text(user_row)
     kb = _home_keyboard(user_row.get("stream", "NEET"))
@@ -1690,16 +1731,16 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
             return
 
     # Private DM or triggered GC conversation with KAI
+    try:
+        await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+    except TelegramError:
+        pass
     db.upsert_user(user.id, user.username or "", user.full_name)
     mem = db.get_student_memory_context(user.id)
     raw_ans = await kai_natural_chat(text, mem, user_id=user.id, is_group=(chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)))
     clean_ans, mood = extract_mood_tag(raw_ans)
     db.append_student_chat(user.id, "user", text)
     db.append_student_chat(user.id, "kai", clean_ans)
-    try:
-        await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
-    except TelegramError:
-        pass
     await msg.reply_text(md_to_tg_html(clean_ans[:3800]), parse_mode=ParseMode.HTML)
 
     # Rare, contextual sticker ONLY from KAI's curated Sticker Bank (180s cooldown, never on long doubts)
