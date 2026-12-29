@@ -199,3 +199,36 @@ def truncate_poll_text(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 3].rstrip() + "..."
+
+
+async def safe_edit_msg(msg, text: str, **kwargs) -> None:
+    """Edit text OR photo/video/document caption seamlessly; never crash with BadRequest."""
+    from telegram.error import BadRequest
+
+    has_media = bool(
+        getattr(msg, "photo", None)
+        or getattr(msg, "video", None)
+        or getattr(msg, "document", None)
+        or getattr(msg, "animation", None)
+    )
+    try:
+        if has_media:
+            cap_kwargs = {k: v for k, v in kwargs.items() if k != "disable_web_page_preview"}
+            await msg.edit_caption(caption=text[:1020], **cap_kwargs)
+        else:
+            await msg.edit_text(text, **kwargs)
+    except BadRequest as exc:
+        low = str(exc).lower()
+        if "message is not modified" in low:
+            return
+        if "there is no text in the message to edit" in low:
+            cap_kwargs = {k: v for k, v in kwargs.items() if k != "disable_web_page_preview"}
+            try:
+                await msg.edit_caption(caption=text[:1020], **cap_kwargs)
+                return
+            except Exception:
+                pass
+        try:
+            await msg.reply_text(text, **kwargs)
+        except Exception:
+            pass
