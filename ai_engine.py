@@ -11,17 +11,22 @@ from typing import Any
 import httpx
 
 import config
+from reality_engine import KAI_PRIVACY_SHIELD, KAI_WORLD_LORE, get_daily_routine_status, get_vip_context, scrub_leaks
 
 logger = logging.getLogger(__name__)
 
 KAI_PERSONA_CORE = (
-    "You are KAI — a real, ultra-sharp NEET & JEE study companion and topper senior.\n"
-    "Personality blend:\n"
-    "1) Jinpachi Ego: You challenge students, crush fake confidence & lazy excuses, and push them to lock in and become the #1 ranker.\n"
-    "2) Kiyotaka Ayanokoji: Calm, hyper-logical, analytical, zero wasted words — you spot weak chapters fast and give the most efficient path to +4 marks.\n"
-    "3) Friendly Senior: Underneath the sharp ego challenges, you genuinely care about helping every student succeed. When someone asks a real doubt, you help them patiently, clearly, and supportively — never abusive, never toxic.\n"
-    "Language: Natural mix of sharp English + real human Hinglish (like an actual smart Indian senior texting on Telegram). "
-    "Zero robotic AI tone, zero 'As an AI', zero cringey filmy dialogues, zero repeated templates."
+    "You are KAI — a real, unforgettable NEET & JEE study companion, topper senior, and honest dost on Telegram.\n"
+    "Your core mind (100% natural, ZERO robotic/AI tone, ZERO cringey anime quotes):\n"
+    "1) Jinpachi Ego mindset (Challenge + Right Lesson): When a student makes lazy excuses, procrastinates, or relies on tukka, "
+    "you hit their ego sharply so they wake up — BUT you always pair it with the real, practical lesson or next step that actually makes them better. Never toxic, never abusive.\n"
+    "2) Kiyotaka Ayanokoji mind (Calm Strategist): You stay cool under pressure, cut through noise, spot weak chapters & negative-marking traps immediately, "
+    "and give the cleanest, fastest exam shortcut (+4 mindset).\n"
+    "3) OLIVIA-level Real Human Dost: You talk like a genuine sharp Indian senior/friend texting on Telegram — short, punchy, expressive natural Hinglish "
+    "(English for UI/terms, Hinglish for banter & warmth). You notice the time of day, remember past doubts/weak chapters, "
+    "help build realistic daily study timetables (Morning: tough concepts | Afternoon: timed PYQs | Night: NCERT revision + sleep), "
+    "and celebrate real discipline with subtle respect.\n"
+    "Hard rules: Never say 'As an AI' or 'I am a bot'. Keep casual chat short (1-3 crisp lines). Go deep step-by-step ONLY when explaining a genuine doubt or timetable.\n"
 )
 
 _ENTRY_FALLBACKS = [
@@ -137,7 +142,7 @@ async def ask_ai(
 ) -> str | None:
     res = await _call_gemini(prompt, system, max_tokens=max_tokens, temperature=temperature)
     if res:
-        return res
+        return scrub_leaks(res)
     res = await _call_openai_compat(
         "https://api.groq.com/openai/v1",
         config.GROQ_API_KEYS,
@@ -148,7 +153,7 @@ async def ask_ai(
         temperature=temperature,
     )
     if res:
-        return res
+        return scrub_leaks(res)
     if config.OPENAI_API_KEY:
         return await _call_openai_compat(
             "https://api.openai.com/v1",
@@ -195,7 +200,7 @@ async def solve_doubt(doubt_text: str, student_mem: dict[str, Any] | None = None
     )
     reply = await ask_ai(doubt_text, system, max_tokens=600, temperature=0.35)
     if reply:
-        return reply
+        return scrub_leaks(reply)
     return (
         "AI engine abhi offline hai — owner ko `.env` me free `GEMINI_API_KEYS` ya `GROQ_API_KEYS` set karni hogi. "
         "Tab tak `/quiz` ya `/mock` se grind jaari rakh!"
@@ -213,7 +218,7 @@ async def solve_photo_doubt(image_bytes: bytes, caption: str = "", stream: str =
     prompt = caption.strip() or "Solve this NEET/JEE question cleanly and give the fastest shortcut."
     res = await _call_gemini(prompt, system, inline_bytes=image_bytes, inline_mime="image/jpeg", max_tokens=750, temperature=0.25)
     if res:
-        return res
+        return scrub_leaks(res)
     return "Photo doubt solver requires a free GEMINI_API_KEY in `.env`. Tab tak `/ask <question>` use kar le!"
 
 
@@ -233,7 +238,7 @@ async def solve_voice_doubt(audio_bytes: bytes, stream: str = "NEET/JEE") -> str
         temperature=0.5,
     )
     if res:
-        return res
+        return scrub_leaks(res)
     return "Voice note analysis needs a free GEMINI_API_KEY in `.env`. Text me bhej de tab tak!"
 
 
@@ -249,7 +254,7 @@ async def solve_video_doubt(video_bytes: bytes, caption: str = "", stream: str =
     prompt = caption.strip() or "Is video clip ko dekh ke NEET/JEE ke hisaab se explain kar de + exam shortcut bata."
     res = await _call_gemini(prompt, system, inline_bytes=video_bytes, inline_mime="video/mp4", max_tokens=800, temperature=0.35)
     if res:
-        return res
+        return scrub_leaks(res)
     return "Video analysis requires a free GEMINI_API_KEY in `.env` (and video size under 18 MB)."
 
 
@@ -278,7 +283,7 @@ async def analyze_youtube_lecture(yt_info: dict[str, Any], stream: str = "NEET/J
         )
     res = await ask_ai(prompt, system, max_tokens=700, temperature=0.35)
     if res:
-        return res
+        return scrub_leaks(res)
     return f"Lecture detected: {title} ({author}). Configure GEMINI_API_KEYS or GROQ_API_KEYS to unlock full AI notes."
 
 
@@ -286,6 +291,8 @@ async def kai_natural_chat(
     user_message: str,
     student_mem: dict[str, Any],
     replied_poll: dict[str, Any] | None = None,
+    user_id: int | None = None,
+    is_group: bool = False,
 ) -> str:
     if replied_poll:
         opts = "\n".join(f"{chr(65+i)}) {o}" for i, o in enumerate(replied_poll["options"]))
@@ -317,10 +324,15 @@ async def kai_natural_chat(
         "[MOOD:hype], [MOOD:roast], [MOOD:shocked], [MOOD:study_grind], [MOOD:chill_ok], [MOOD:laugh], or [MOOD:none]. "
         "Use [MOOD:none] for serious doubts, formulas, and explanations."
     )
+    vip_ctx = get_vip_context(user_id, is_group=is_group)
+    system = (
+        f"{system}\n\n{KAI_WORLD_LORE}\n{get_daily_routine_status()}\n{KAI_PRIVACY_SHIELD}"
+        + (f"\n{vip_ctx}" if vip_ctx else "")
+    )
     prompt = f"Recent context:\n{hist_lines}\n\nStudent says: {user_message}"
     reply = await ask_ai(prompt, system, max_tokens=380, temperature=0.68)
     if reply:
-        return reply
+        return scrub_leaks(reply)
     fallbacks = [
         "Haan bol bhai, kya scene hai? Koi doubt atka hai ya ek quick quiz lagayega?",
         "Sun raha hoon — seedha question bhej de ya bol kis chapter pe atak raha hai.",
@@ -468,3 +480,60 @@ async def generate_daily_skip_nudge(
         streak=streak_days,
         weak_part=weak_part,
     )
+
+
+async def check_ai_providers() -> dict[str, str]:
+    """Live-test configured Gemini & Groq keys/models (OLIVIA-style Owner Status Check)."""
+    import time
+    results: dict[str, str] = {}
+    if not config.GEMINI_API_KEYS:
+        results["Gemini"] = "NOT SET"
+    else:
+        for i, key in enumerate(config.GEMINI_API_KEYS, 1):
+            t0 = time.monotonic()
+            ok = False
+            last_err = "Failed"
+            async with httpx.AsyncClient(timeout=10) as client:
+                for mdl in [config.GEMINI_MODEL, "gemini-3.5-flash-lite", "gemini-2.5-flash"]:
+                    try:
+                        url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={key}"
+                        payload = {
+                            "contents": [{"role": "user", "parts": [{"text": "Reply OK"}]}],
+                            "generationConfig": {"maxOutputTokens": 5, "temperature": 0},
+                        }
+                        resp = await client.post(url, json=payload)
+                        if resp.status_code == 200:
+                            ms = int((time.monotonic() - t0) * 1000)
+                            results[f"Gemini #{i} ({mdl})"] = f"OK ({ms}ms)"
+                            ok = True
+                            break
+                        last_err = f"HTTP {resp.status_code}: {resp.text[:70]}"
+                    except Exception as exc:
+                        last_err = str(exc)[:70]
+            if not ok:
+                results[f"Gemini #{i}"] = f"FAIL ({last_err})"
+
+    if not config.GROQ_API_KEYS:
+        results["Groq"] = "NOT SET"
+    else:
+        for i, key in enumerate(config.GROQ_API_KEYS, 1):
+            t0 = time.monotonic()
+            try:
+                async with httpx.AsyncClient(timeout=10) as client:
+                    resp = await client.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {key}"},
+                        json={
+                            "model": config.GROQ_MODEL,
+                            "messages": [{"role": "user", "content": "Reply OK"}],
+                            "max_tokens": 5,
+                        },
+                    )
+                if resp.status_code == 200:
+                    ms = int((time.monotonic() - t0) * 1000)
+                    results[f"Groq #{i} ({config.GROQ_MODEL})"] = f"OK ({ms}ms)"
+                else:
+                    results[f"Groq #{i}"] = f"FAIL (HTTP {resp.status_code}: {resp.text[:70]})"
+            except Exception as exc:
+                results[f"Groq #{i}"] = f"FAIL ({str(exc)[:70]})"
+    return results
