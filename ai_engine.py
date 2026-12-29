@@ -531,32 +531,60 @@ async def solve_pdf_doubt(
     caption: str = "",
     stream: str = "NEET/JEE",
 ) -> str:
-    """Solve questions or summarize a direct PDF link / uploaded PDF (Gemini inline PDF + pypdf fallback)."""
+    """Read, solve, or summarize ANY uploaded/linked PDF (Gemini inline PDF + 15-page pypdf + scanned-page vision fallback)."""
     system = (
         f"{KAI_PERSONA_CORE}\n"
-        f"Solve or summarize this {stream} PDF document clearly in natural English/Hinglish.\n"
-        "If the student asked for a specific question number in caption, solve that exact question first. "
-        "Otherwise solve the main visible questions step-by-step with final answers + exam shortcuts. "
-        "Keep it crisp and scannable, no raw LaTeX backslashes."
+        f"You can read ANY PDF cleanly (question papers, PYQ sheets, NCERT chapters, coaching notes, DPPs, formula sheets, answer keys, or general documents).\n"
+        f"Respond in natural Roman-script Hinglish/English tailored for a {stream} student.\n"
+        "- If the user asked for a specific question/page/topic in caption, answer that exact part first.\n"
+        "- If it's a question paper / DPP, solve the main questions step-by-step with final answers + exam shortcuts.\n"
+        "- If it's notes / NCERT chapter / general PDF, extract the key concepts, formulas, traps, and crisp summary.\n"
+        "Keep it scannable and crisp, no raw LaTeX backslashes."
     )
-    prompt = caption.strip() or "Is PDF ke NEET/JEE questions / key concepts ko crisp step-by-step solve aur explain kar do."
-    res = await _call_gemini(prompt, system, inline_bytes=pdf_bytes, inline_mime="application/pdf", max_tokens=950, temperature=0.3)
+    prompt = caption.strip() or "Is PDF ko poora read karke main questions / concepts / formulas ko crisp step-by-step explain aur solve kar do."
+
+    # 1) Primary: Gemini native multimodal PDF reader (handles both text & scanned PDFs directly)
+    res = await _call_gemini(prompt, system, inline_bytes=pdf_bytes, inline_mime="application/pdf", max_tokens=1400, temperature=0.3)
     if res:
         return scrub_leaks(res)
 
-    # Fallback: extract text via pypdf if installed and route through Groq/OpenAI
+    # 2) Fallback: Extract up to 15 pages of text via pypdf (or PyMuPDF/fitz) and route to Groq/OpenAI
+    extracted_pages: list[str] = []
     try:
         import io
         from pypdf import PdfReader
         reader = PdfReader(io.BytesIO(pdf_bytes))
-        extracted = "\n".join((p.extract_text() or "") for p in reader.pages[:6]).strip()
-        if extracted:
-            res2 = await ask_ai(f"{prompt}\n\nPDF Text:\n{extracted[:8000]}", system, max_tokens=850, temperature=0.3)
-            if res2:
-                return scrub_leaks(res2)
+        total_pages = len(reader.pages)
+        for idx, page in enumerate(reader.pages[:15], 1):
+            txt = (page.extract_text() or "").strip()
+            if txt:
+                extracted_pages.append(f"--- Page {idx}/{total_pages} ---\n{txt}")
     except Exception:
         pass
-    return "Ye PDF abhi read nahi ho payi (scanned image PDF lag rahi hai) — jis question me doubt hai uska screenshot bhej de."
+
+    if not extracted_pages:
+        try:
+            import fitz  # PyMuPDF optional
+            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+            total_pages = len(doc)
+            for idx in range(min(15, total_pages)):
+                txt = (doc[idx].get_text() or "").strip()
+                if txt:
+                    extracted_pages.append(f"--- Page {idx + 1}/{total_pages} ---\n{txt}")
+            if not extracted_pages and total_pages > 0:
+                # Scanned PDF -> render first page as JPEG and pass to photo vision solver (Gemini/Groq Vision)
+                pix = doc[0].get_pixmap(dpi=150)
+                return await solve_photo_doubt(pix.tobytes("jpeg"), caption=prompt, stream=stream)
+        except Exception:
+            pass
+
+    if extracted_pages:
+        combined = "\n\n".join(extracted_pages)[:14000]
+        res2 = await ask_ai(f"{prompt}\n\nPDF Content:\n{combined}", system, max_tokens=1200, temperature=0.3)
+        if res2:
+            return scrub_leaks(res2)
+
+    return "Ye PDF abhi read nahi ho payi (heavy scanned image PDF lag rahi hai) — jis page/question me doubt hai uska screenshot bhej de, turant solve kar dunga."
 
 
 async def kai_natural_chat(
