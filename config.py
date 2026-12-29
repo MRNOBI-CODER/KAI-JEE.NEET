@@ -86,7 +86,7 @@ WEBAPP_URL: str = os.getenv("WEBAPP_URL", "").strip()
 MARKS_CORRECT: int = 4
 MARKS_WRONG: int = -1
 MARKS_SKIPPED: int = 0
-DEFAULT_POLL_TIMER: int = int(os.getenv("DEFAULT_POLL_TIMER", "45"))
+DEFAULT_POLL_TIMER: int = int(os.getenv("DEFAULT_POLL_TIMER", "0"))
 DEFAULT_AUTO_INTERVAL: int = int(os.getenv("DEFAULT_AUTO_INTERVAL", "15"))
 MAX_VIDEO_BYTES: int = 18 * 1024 * 1024  # 18 MB inline Gemini video limit
 
