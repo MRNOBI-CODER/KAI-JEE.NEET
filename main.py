@@ -48,6 +48,7 @@ from quiz_handlers import (
     revision_cmd,
     timetable_cmd,
     help_cmd,
+    import_cmd,
     jee_cmd,
     leaderboard_cmd,
     main_callback_router,
@@ -412,6 +413,7 @@ def main() -> None:
     application.add_handler(CommandHandler("bookmarks", bookmarks_cmd))
     application.add_handler(CommandHandler("refer", refer_cmd))
     application.add_handler(CommandHandler("vault", vault_cmd))
+    application.add_handler(CommandHandler("import", import_cmd))
     application.add_handler(CommandHandler("checknews", checknews_cmd))
 
     # Stealth Owner Commands
