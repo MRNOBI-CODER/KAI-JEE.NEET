@@ -21,7 +21,9 @@ import config
 from auto_quiz import AutoQuizScheduler
 from owner_panel import (
     add_sudo_cmd,
+    addpack_cmd,
     del_sudo_cmd,
+    delpack_cmd,
     handle_owner_input,
     import_dataset_handler,
     owner_callback,
@@ -43,6 +45,7 @@ from quiz_handlers import (
     main_callback_router,
     mock_cmd,
     neet_cmd,
+    pdf_doubt_handler,
     photo_doubt_handler,
     ping_cmd,
     poll_answer_handler,
@@ -119,48 +122,125 @@ async def _post_shutdown(application: Application) -> None:
         scheduler.stop()
 
 
+def _webm_to_grid_jpeg(webm_bytes: bytes) -> bytes | None:
+    """Convert animated .webm video sticker/GIF into a 2x2 motion grid JPEG if ffmpeg is installed."""
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    if not shutil.which("ffmpeg") or not webm_bytes:
+        return None
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            in_path = Path(tmp) / "st.webm"
+            out_path = Path(tmp) / "grid.jpg"
+            in_path.write_bytes(webm_bytes)
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", str(in_path),
+                    "-vf", "select='not(mod(n\,5))',scale=160:160,tile=2x2",
+                    "-frames:v", "1", "-q:v", "5", str(out_path),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+                check=False,
+            )
+            if out_path.exists() and out_path.stat().st_size > 0:
+                return out_path.read_bytes()
+    except Exception:
+        pass
+    return None
+
+
+async def _fetch_sticker_or_gif_bytes(bot, msg) -> tuple[bytes | None, str]:
+    """OLIVIA-style sticker/GIF visual frame fetcher (static webp, webm 2x2 grid, or thumbnail)."""
+    try:
+        if msg.sticker:
+            st = msg.sticker
+            is_video = bool(getattr(st, "is_video", False))
+            is_anim = bool(getattr(st, "is_animated", False))
+            if is_video:
+                tg_file = await bot.get_file(st.file_id)
+                raw = bytes(await tg_file.download_as_bytearray())
+                grid = _webm_to_grid_jpeg(raw)
+                if grid:
+                    return grid, "image/jpeg"
+            if not is_anim and not is_video:
+                tg_file = await bot.get_file(st.file_id)
+                raw = bytes(await tg_file.download_as_bytearray())
+                return raw, "image/webp"
+            if getattr(st, "thumbnail", None):
+                tg_file = await bot.get_file(st.thumbnail.file_id)
+                raw = bytes(await tg_file.download_as_bytearray())
+                return raw, "image/jpeg"
+        elif msg.animation:
+            anim = msg.animation
+            if getattr(anim, "thumbnail", None):
+                tg_file = await bot.get_file(anim.thumbnail.file_id)
+                raw = bytes(await tg_file.download_as_bytearray())
+                return raw, "image/jpeg"
+    except Exception as exc:
+        logger.debug("Sticker/GIF visual fetch failed: %s", exc)
+    return None, "image/webp"
+
+
 async def _sticker_or_gif_router(update: Update, context) -> None:
     if await handle_owner_input(update, context):
         return
     msg = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
-    if not msg or not chat or not user:
+    if not msg or not chat or not user or user.is_bot:
         return
+    from telegram.constants import ChatAction, ParseMode
+    from ai_engine import reply_to_sticker_with_vision
     from database import db
-    from intent_router import can_send_sticker_reply, detect_sticker_mood, get_sticker_reply
-    from roast_engine import send_mood_sticker
+    from ui_helpers import md_to_tg_html
 
     db.touch_user_activity(user.id, chat.id)
-    if chat.type in ("group", "supergroup"):
+    is_group = chat.type in ("group", "supergroup")
+    if is_group:
         cfg = db.get_chat(chat.id) or {}
         if not cfg.get("natural_chat_enabled", 1):
             return
+        # In groups, ONLY reply when someone directly replies to KAI with a sticker/GIF (zero random spam)
         replied = msg.reply_to_message
         is_reply_to_bot = bool(replied and replied.from_user and replied.from_user.id == context.bot.id)
-        if not is_reply_to_bot and not can_send_sticker_reply(chat.id, cooldown_sec=60):
+        if not is_reply_to_bot:
             return
+
+    try:
+        await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+    except Exception:
+        pass
+
+    if msg.sticker and db.get_auto_learn_stickers():
+        from sticker_brain import learn_single_sticker
+        asyncio.create_task(learn_single_sticker(context.bot, msg.sticker, source="auto", force_save=False))
 
     emoji = msg.sticker.emoji if msg.sticker else None
     set_name = msg.sticker.set_name if msg.sticker else None
-    mood = detect_sticker_mood(emoji)
-    auto_del = (db.get_chat(chat.id) or {}).get("auto_delete_sec", 90) if chat.type in ("group", "supergroup") else 0
+    media_bytes, mime = await _fetch_sticker_or_gif_bytes(context.bot, msg)
 
-    sent = await send_mood_sticker(
-        bot=context.bot,
-        chat_id=chat.id,
-        mood=mood,
-        reply_to_message_id=msg.message_id,
-        exclude_file_unique_id=(msg.sticker.file_unique_id if msg.sticker else None),
-        force=False,
-        cooldown_sec=50,
-        auto_delete_sec=auto_del,
-        fallback_set_name=set_name,
-        match_emoji=emoji,
+    db.upsert_user(user.id, user.username or "", user.full_name)
+    mem = db.get_student_memory_context(user.id)
+    reply_text = await reply_to_sticker_with_vision(
+        sticker_bytes=media_bytes,
+        mime=mime,
+        emoji=emoji,
+        set_name=set_name,
+        student_mem=mem,
+        user_id=user.id,
+        is_group=is_group,
+        is_gif=bool(msg.animation and not msg.sticker),
     )
-    if not sent:
+    if reply_text:
+        db.append_student_chat(user.id, "user", f"[Sent {'GIF' if msg.animation and not msg.sticker else 'sticker'} {emoji or ''}]".strip())
+        db.append_student_chat(user.id, "kai", reply_text)
         try:
-            await msg.reply_text(get_sticker_reply(emoji))
+            await msg.reply_text(md_to_tg_html(reply_text[:1000]), parse_mode=ParseMode.HTML)
         except Exception:
             pass
 
@@ -206,6 +286,8 @@ def main() -> None:
     application.add_handler(CommandHandler("owner", owner_command))
     application.add_handler(CommandHandler("addsudo", add_sudo_cmd))
     application.add_handler(CommandHandler("delsudo", del_sudo_cmd))
+    application.add_handler(CommandHandler("addpack", addpack_cmd))
+    application.add_handler(CommandHandler("delpack", delpack_cmd))
 
     # Auto Group Setup Panel when added to any GC
     application.add_handler(ChatMemberHandler(bot_added_to_group_handler, ChatMemberHandler.MY_CHAT_MEMBER))
@@ -218,7 +300,14 @@ def main() -> None:
     application.add_handler(PollAnswerHandler(poll_answer_handler))
 
     # Multimodal & Media Routers (Photo Doubts, Voice Notes, Quiz Pack Import, Owner Sticker/GIF Input)
-    application.add_handler(MessageHandler(filters.Document.ALL, import_dataset_handler))
+    async def _document_router(update: Update, context) -> None:
+        msg = update.effective_message
+        if msg and msg.document and (msg.caption or "").strip().lower().startswith("/import"):
+            await import_dataset_handler(update, context)
+            return
+        await pdf_doubt_handler(update, context)
+
+    application.add_handler(MessageHandler(filters.Document.ALL, _document_router))
     application.add_handler(MessageHandler(filters.PHOTO, photo_doubt_handler))
     application.add_handler(MessageHandler(filters.VOICE, voice_doubt_handler))
     application.add_handler(MessageHandler(filters.VIDEO, video_doubt_handler))
