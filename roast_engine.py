@@ -231,6 +231,7 @@ async def send_mood_sticker(
     auto_delete_sec: int = 0,
     fallback_set_name: str | None = None,
     match_emoji: str | None = None,
+    exclude_file_unique_id: str | None = None,
 ) -> bool:
     """
     Send a strictly mood-matched sticker with per-chat cooldown and recent-8 anti-repeat.
@@ -247,11 +248,14 @@ async def send_mood_sticker(
     pool = list(db.get_mood_stickers(m))
     chosen = _pick_non_repeating_sticker(chat_id, pool)
 
-    # Smart fallback: match exact emoji inside the user's own sticker set
+    # Smart fallback: match exact emoji inside sticker set, NEVER echo the exact same sticker back
     if not chosen and fallback_set_name and match_emoji:
         try:
             sset = await bot.get_sticker_set(name=fallback_set_name)
-            matching = [st.file_id for st in sset.stickers if st.emoji == match_emoji]
+            matching = [
+                st.file_id for st in sset.stickers
+                if st.emoji == match_emoji and (not exclude_file_unique_id or st.file_unique_id != exclude_file_unique_id)
+            ]
             if matching:
                 chosen = _pick_non_repeating_sticker(chat_id, matching)
         except TelegramError:
@@ -259,6 +263,12 @@ async def send_mood_sticker(
 
     if not chosen:
         return False
+
+    try:
+        await bot.send_chat_action(chat_id=chat_id, action=ChatAction.CHOOSE_STICKER)
+        await asyncio.sleep(random.uniform(0.7, 1.0))
+    except TelegramError:
+        pass
 
     try:
         s_msg = await bot.send_sticker(
