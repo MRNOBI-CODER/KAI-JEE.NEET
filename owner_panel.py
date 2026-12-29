@@ -36,6 +36,10 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
                 styled_btn(sc("Ping Media"), callback_data="own:set_ping_pic"),
             ],
             [
+                styled_btn(sc("GC Welcome Pic"), callback_data="own:set_welcome_pic", style="primary"),
+                styled_btn(sc("Mood Stickers"), callback_data="own:mood_menu", style="primary"),
+            ],
+            [
                 styled_btn(sc("Set Logger ID"), callback_data="own:set_logger"),
                 styled_btn(sc("Sudo Admins"), callback_data="own:sudo_list"),
             ],
@@ -105,6 +109,39 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             pass
         return
 
+    if action == "mood_menu":
+        moods = [
+            ("hype", "Hype"), ("roast", "Roast"),
+            ("shocked", "Shocked"), ("study_grind", "Study Grind"),
+            ("chill_ok", "Chill OK"), ("laugh", "Laugh"),
+        ]
+        lines = [f"• <b>{label}:</b> {len(db.get_media_pool(f'stickers_{k}'))} stickers" for k, label in moods]
+        kb = InlineKeyboardMarkup([
+            [styled_btn(sc("Add Hype"), callback_data="own:mood_add:hype", style="success"), styled_btn(sc("Add Roast"), callback_data="own:mood_add:roast", style="danger")],
+            [styled_btn(sc("Add Shocked"), callback_data="own:mood_add:shocked", style="primary"), styled_btn(sc("Add Study Grind"), callback_data="own:mood_add:study_grind", style="primary")],
+            [styled_btn(sc("Add Chill OK"), callback_data="own:mood_add:chill_ok"), styled_btn(sc("Add Laugh"), callback_data="own:mood_add:laugh")],
+            [styled_btn(sc("Back"), callback_data="own:back")],
+        ])
+        await query.message.edit_text(
+            f"<b>{sc('MOOD STICKER BUCKETS')}</b>\n──────────────────────\n" + "\n".join(lines) + "\n\n<i>Tap a mood below and send a sticker to tag it directly.</i>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
+        return
+
+    if action == "back":
+        await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        return
+
+    if action.startswith("mood_add:"):
+        mood_key = action.split(":", 1)[1]
+        _OWNER_INPUT_STATE[user.id] = f"mood_add:{mood_key}"
+        await query.message.reply_text(
+            f"Send a Telegram Sticker to add to the <b>{mood_key.upper()}</b> mood bucket.\n\n<i>Send /cancel to abort.</i>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
     if action == "stats":
         stats = db.get_bot_stats()
         qc = engine.get_counts()
@@ -167,6 +204,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "set_fsub": "Send Force-Sub channel username (e.g. <code>@EGOxCORE</code>):",
         "set_start_pic": "Send Start Photo or direct image URL (type <code>none</code> to clear):",
         "set_ping_pic": "Send Ping Photo or direct image URL (type <code>none</code> to clear):",
+        "set_welcome_pic": "Send GC Entry / Welcome Photo or URL shown when KAI is added to a group (type <code>none</code> to clear):",
         "set_logger": "Send Logger Group/Channel numeric ID (e.g. <code>-1001234567890</code>):",
         "add_media_right": "Send a Telegram Sticker or GIF to add to the <b>+4 Correct</b> reaction pool:",
         "add_media_wrong": "Send a Telegram Sticker or GIF to add to the <b>-1 Wrong</b> reaction pool:",
@@ -200,8 +238,8 @@ async def handle_owner_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await msg.reply_text(f"Force-Sub channel updated: <code>{esc(text)}</code>", parse_mode=ParseMode.HTML)
         return True
 
-    if action in ("set_start_pic", "set_ping_pic"):
-        key = "start_media" if action == "set_start_pic" else "ping_media"
+    if action in ("set_start_pic", "set_ping_pic", "set_welcome_pic"):
+        key = {"set_start_pic": "start_media", "set_ping_pic": "ping_media", "set_welcome_pic": "welcome_media"}[action]
         if text.lower() == "none":
             db.delete_setting(key)
             await msg.reply_text(f"{key} cleared.")
@@ -216,6 +254,15 @@ async def handle_owner_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if action == "set_logger":
         db.set_setting("logger_id", text)
         await msg.reply_text(f"Logger ID set: <code>{esc(text)}</code>", parse_mode=ParseMode.HTML)
+        return True
+
+    if action.startswith("mood_add:"):
+        mood_key = action.split(":", 1)[1]
+        if msg.sticker:
+            cnt = db.add_media_to_pool(f"stickers_{mood_key}", msg.sticker.file_id)
+            await msg.reply_text(f"Sticker added to <b>{mood_key.upper()}</b> mood bucket (total: {cnt}).", parse_mode=ParseMode.HTML)
+        else:
+            await msg.reply_text("Please send a valid Telegram Sticker.")
         return True
 
     if action in ("add_media_right", "add_media_wrong"):
