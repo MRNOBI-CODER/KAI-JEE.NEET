@@ -1169,16 +1169,16 @@ class Database:
     # ---------- Viral Egoist Referral System (/refer + /start ref_<id>) ----------
     @staticmethod
     def get_referral_badge(count: int) -> tuple[str, int, str]:
-        """Return (current_badge, next_milestone_target, next_reward_desc)."""
+        """Return (current_badge, next_milestone_target, next_reward_desc) — zero XP inflation."""
         if count >= 10:
-            return ("TOP 1% ELITE COMMANDER", 10, "Max Tier Unlocked (+2500 XP)")
+            return ("TOP 1% ELITE COMMANDER", 10, "Max Squad Tier Unlocked")
         if count >= 5:
-            return ("Egoist Recruiter", 10, "+2500 Bonus XP + Elite Commander")
+            return ("Egoist Recruiter", 10, "TOP 1% Elite Commander Crown")
         if count >= 3:
-            return ("Squad Leader", 5, "+1000 Bonus XP + Egoist Recruiter")
+            return ("Squad Leader", 5, "Egoist Recruiter Badge + Top Board")
         if count >= 1:
-            return ("Arena Scout", 3, "+500 Bonus XP + Squad Leader")
-        return ("Solo Aspirant", 1, "+150 XP + Arena Scout Badge")
+            return ("Arena Scout", 3, "Squad Leader Badge + Priority Perks")
+        return ("Solo Aspirant", 1, "Arena Scout Badge")
 
     def record_referral(self, new_user_id: int, referrer_id: int) -> dict[str, Any] | None:
         """Credit a unique referral safely (no self-refer, no double-credit). Returns reward dict or None."""
@@ -1196,42 +1196,40 @@ class Database:
                 return None  # Already referred once
 
             new_cnt = int(u_ref["referrals_count"] or 0) + 1
-            base_xp = 150
-            milestone_bonus = 0
             milestone_title = ""
-            if new_cnt == 3:
-                milestone_bonus, milestone_title = 500, "Squad Leader"
+            if new_cnt == 1:
+                milestone_title = "Arena Scout"
+            elif new_cnt == 3:
+                milestone_title = "Squad Leader"
             elif new_cnt == 5:
-                milestone_bonus, milestone_title = 1000, "Egoist Recruiter"
+                milestone_title = "Egoist Recruiter"
             elif new_cnt == 10:
-                milestone_bonus, milestone_title = 2500, "TOP 1% ELITE COMMANDER"
+                milestone_title = "TOP 1% ELITE COMMANDER"
 
-            total_ref_xp = base_xp + milestone_bonus
+            # Zero XP touched — Study Rank & XP remain 100% pure padhai-only!
             conn.execute(
-                "UPDATE users SET referred_by = ?, xp = xp + 50 WHERE user_id = ?",
+                "UPDATE users SET referred_by = ? WHERE user_id = ?",
                 (referrer_id, new_user_id),
             )
             conn.execute(
-                "UPDATE users SET referrals_count = ?, xp = xp + ? WHERE user_id = ?",
-                (new_cnt, total_ref_xp, referrer_id),
+                "UPDATE users SET referrals_count = ? WHERE user_id = ?",
+                (new_cnt, referrer_id),
             )
         if self._mongo is not None:
             try:
                 self._mongo["users"].update_one(
                     {"user_id": new_user_id},
-                    {"$set": {"referred_by": referrer_id}, "$inc": {"xp": 50}},
+                    {"$set": {"referred_by": referrer_id}},
                 )
                 self._mongo["users"].update_one(
                     {"user_id": referrer_id},
-                    {"$set": {"referrals_count": new_cnt}, "$inc": {"xp": total_ref_xp}},
+                    {"$set": {"referrals_count": new_cnt}},
                 )
             except Exception:
                 pass
         return {
             "referrer_id": referrer_id,
             "new_count": new_cnt,
-            "xp_earned": total_ref_xp,
-            "milestone_bonus": milestone_bonus,
             "milestone_title": milestone_title,
         }
 
