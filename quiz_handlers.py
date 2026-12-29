@@ -202,7 +202,7 @@ def _home_keyboard(stream: str = "NEET") -> InlineKeyboardMarkup:
         rows.append([styled_btn(sc("Open CBT Web Portal"), web_app=WebAppInfo(url=config.WEBAPP_URL), style="primary")])
     rows.append(
         [
-            styled_btn(sc("Group Setup Guide"), callback_data="act:auto_help"),
+            styled_btn(sc("Refer & Earn XP"), callback_data="act:refer", style="success"),
             styled_btn(sc("Commands"), callback_data="act:help"),
         ]
     )
@@ -223,10 +223,8 @@ def _gc_setup_text(cfg: dict[str, Any]) -> str:
         f"──────────────────────\n"
         f"<b>{sc('Exam Mode')}:</b> <code>{mode_label}</code>\n"
         f"<b>{sc('Auto Quiz')}:</b> <code>{auto_state}</code> ({cfg.get('subject', 'ALL')} · {cfg.get('interval_minutes', 60)}m · {timer_lbl})\n"
-        f"<b>{sc('Poll Reactions')}:</b> <code>{react_state}</code> (+1 / -1)\n"
-        f"<b>{sc('Smart Stickers')}:</b> <code>{media_state}</code>\n"
-        f"<b>{sc('AI Chat & Doubts')}:</b> <code>{chat_state}</code>\n\n"
-        f"<i>Admins can toggle any module in one tap below.</i>"
+        f"<b>{sc('Core Engine')}:</b> <code>Poll Reactions · Stickers/GIFs · GC Doubts</code> <i>(Always ON)</i>\n\n"
+        f"<i>Admins can configure exam mode, auto-poll schedule &amp; timer below.</i>"
     )
 
 
@@ -256,23 +254,6 @@ def _gc_setup_keyboard(cfg: dict[str, Any]) -> InlineKeyboardMarkup:
             ],
             [
                 styled_btn(sc(f"Subject: {subj}"), callback_data="gcset:cycle:subject"),
-                styled_btn(
-                    sc(f"Reactions: {'ON' if react_on else 'OFF'}"),
-                    callback_data="gcset:toggle:reactions",
-                    style="success" if react_on else "danger",
-                ),
-            ],
-            [
-                styled_btn(
-                    sc(f"Stickers/GIFs: {'ON' if media_on else 'OFF'}"),
-                    callback_data="gcset:toggle:media",
-                    style="success" if media_on else None,
-                ),
-                styled_btn(
-                    sc(f"GC Doubts: {'ON' if chat_on else 'OFF'}"),
-                    callback_data="gcset:toggle:chat",
-                    style="success" if chat_on else None,
-                ),
             ],
             [
                 styled_btn(
@@ -398,6 +379,34 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not user or not chat:
         return
     user_row = db.upsert_user(user.id, user.username or "", user.full_name)
+    ref_welcome_note = ""
+    if chat.type == ChatType.PRIVATE and context.args:
+        arg0 = str(context.args[0]).strip()
+        if arg0.startswith("ref_") and arg0[4:].isdigit():
+            ref_uid = int(arg0[4:])
+            res = db.record_referral(user.id, ref_uid)
+            if res:
+                user_row = db.get_user(user.id) or user_row
+                ref_welcome_note = "\n\n<b>Referral Bonus:</b> <code>+50 XP</code> credited to your account!"
+                try:
+                    m_line = (
+                        f"\n<b>Milestone Unlocked:</b> <code>{res['milestone_title']}</code> (+{res['milestone_bonus']} Bonus XP)"
+                        if res.get("milestone_title")
+                        else ""
+                    )
+                    await context.bot.send_message(
+                        chat_id=ref_uid,
+                        text=(
+                            f"<b>{sc('KAI • New Squad Recruit')}</b>\n"
+                            f"──────────────────────\n"
+                            f'<a href="tg://user?id={user.id}">{esc(user.full_name)}</a> ne tumhare link se KAI join kiya!\n'
+                            f"<b>Reward:</b> <code>+{res['xp_earned']} XP</code> · <b>Total Refers:</b> <code>{res['new_count']}</code>"
+                            f"{m_line}"
+                        ),
+                        parse_mode=ParseMode.HTML,
+                    )
+                except TelegramError:
+                    pass
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
         db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
     else:
@@ -412,7 +421,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             )
         )
 
-    text = _home_text(user_row)
+    text = _home_text(user_row) + ref_welcome_note
     kb = _home_keyboard(user_row.get("stream", "NEET"))
     start_media = db.get_start_media()
     sent_home = False
@@ -484,7 +493,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "• Send any <b>Photo</b>, <b>PDF</b>, <b>Voice</b>, <b>Link</b>, or reply to a poll\n\n"
         f"<b>{sc('Group & Standings')}</b>\n"
         "• <code>/settings</code> · <code>/autoquiz</code> · <code>/stopquiz</code>\n"
-        "• <code>/leaderboard</code> · <code>/dailytop</code> · <code>/profile</code>"
+        "• <code>/leaderboard</code> · <code>/dailytop</code> · <code>/profile</code> · <code>/refer</code>"
     )
     await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML)
 
@@ -938,9 +947,6 @@ async def photo_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not msg or not msg.photo or not user or not chat:
         return
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-        cfg = db.get_chat(chat.id) or {}
-        if not cfg.get("natural_chat_enabled", 1):
-            return
         caption = (msg.caption or "").lower()
         is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
         if not (is_reply_to_bot or any(k in caption for k in ("kai", "solve", "samjha", "doubt", "ans", "explain"))):
@@ -964,9 +970,8 @@ async def voice_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not msg or not msg.voice or not user or not chat:
         return
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-        cfg = db.get_chat(chat.id) or {}
         is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
-        if not (cfg.get("natural_chat_enabled", 1) and is_reply_to_bot):
+        if not is_reply_to_bot:
             return
 
     if not await _check_access(update, context):
@@ -987,9 +992,6 @@ async def video_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not msg or not msg.video or not user or not chat:
         return
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-        cfg = db.get_chat(chat.id) or {}
-        if not cfg.get("natural_chat_enabled", 1):
-            return
         caption = (msg.caption or "").lower()
         is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
         if not (is_reply_to_bot or any(k in caption for k in ("kai", "solve", "samjha", "explain", "doubt"))):
@@ -1025,11 +1027,15 @@ async def _run_youtube_analysis(msg, user, url_text: str) -> None:
     kb = InlineKeyboardMarkup(
         [[styled_btn(sc("Quiz Me On This Lecture (3 Polls)"), callback_data=f"ytquiz:{vid}", style="success")]]
     )
+    vault_note = ""
+    if db.is_sudo(user.id):
+        db.add_vault_entry(yt_info["title"], "youtube", url_text, summary, added_by=user.id)
+        vault_note = f"\n\n<i>Saved to KAI Study Vault · Total: {db.get_vault_count()}</i>"
     out = (
         f"<b>{sc('YouTube Lecture Brief')}</b>\n"
         f"<b>{esc(yt_info['title'])}</b> · <i>{esc(yt_info['author'])}</i>\n"
         f"──────────────────────\n"
-        f"{md_to_tg_html(summary[:3400])}"
+        f"{md_to_tg_html(summary[:3300])}{vault_note}"
     )
     await msg.reply_text(out, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
 
@@ -1082,11 +1088,15 @@ async def _run_web_link_analysis(msg, user, url: str, user_note: str = "", is_gr
     kb = InlineKeyboardMarkup(
         [[styled_btn(sc("Quiz Me On This Link (3 Polls)"), callback_data=f"ytquiz:{cache_key}", style="success")]]
     )
+    vault_note = ""
+    if db.is_sudo(user.id):
+        db.add_vault_entry(info.get("title") or info.get("domain", "Study Link"), "web", url, ans, added_by=user.id)
+        vault_note = f"\n\n<i>Saved to KAI Study Vault · Total: {db.get_vault_count()}</i>"
     out = (
         f"<b>{sc('Link Analysis')}</b> · <i>{esc(info.get('domain', 'Web'))}</i>\n"
         f"<b>{esc((info.get('title') or '')[:120])}</b>\n"
         f"──────────────────────\n"
-        f"{md_to_tg_html(ans[:3400])}"
+        f"{md_to_tg_html(ans[:3300])}{vault_note}"
     )
     await msg.reply_text(out, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
 
@@ -1143,8 +1153,12 @@ async def pdf_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     tg_file = await doc.get_file()
     raw_bytes = bytes(await tg_file.download_as_bytearray())
 
+    vault_note = ""
     if is_pdf:
         ans = await solve_pdf_doubt(raw_bytes, caption=caption, stream=stream)
+        if db.is_sudo(user.id) and ans and not ans.startswith("Ye PDF abhi read nahi"):
+            db.add_vault_entry(raw_fname, "pdf", raw_fname, ans, added_by=user.id)
+            vault_note = f"\n\n<i>Saved to KAI Study Vault · Total: {db.get_vault_count()}</i>"
     elif is_text:
         decoded = raw_bytes.decode("utf-8", errors="replace")
         ans = await solve_text_file_doubt(decoded, filename=raw_fname, caption=caption, stream=stream)
@@ -1153,7 +1167,7 @@ async def pdf_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     else:
         ans = await solve_photo_doubt(raw_bytes, caption=caption, stream=stream)
 
-    await msg.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
+    await msg.reply_text(md_to_tg_html(ans[:3650]) + vault_note, parse_mode=ParseMode.HTML)
 
 
 async def yt_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1414,20 +1428,19 @@ async def poll_answer_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
             USER_WRONG_STREAK[key] = wrong_streak
 
         cfg = db.get_chat(chat_id) or {}
-        if cfg.get("reactions_enabled", 1):
-            await send_gc_reaction(
-                bot=context.bot,
-                chat_id=chat_id,
-                user_id=u.id,
-                full_name=u.full_name,
-                is_correct=is_correct,
-                subject=poll["subject"],
-                chapter=poll["chapter"],
-                combo=combo,
-                wrong_streak=wrong_streak,
-                media_enabled=bool(cfg.get("media_reactions_enabled", 1)),
-                auto_delete_sec=int(cfg.get("auto_delete_sec") if cfg.get("auto_delete_sec") is not None else 90),
-            )
+        await send_gc_reaction(
+            bot=context.bot,
+            chat_id=chat_id,
+            user_id=u.id,
+            full_name=u.full_name,
+            is_correct=is_correct,
+            subject=poll["subject"],
+            chapter=poll["chapter"],
+            combo=combo,
+            wrong_streak=wrong_streak,
+            media_enabled=True,
+            auto_delete_sec=int(cfg.get("auto_delete_sec") or 0),
+        )
 
 
 # ---------- Unified Callback Router ----------
@@ -1747,6 +1760,12 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
         )
         return
 
+    if data == "act:refer":
+        await query.answer()
+        txt, kb = _build_refer_view(user, context.bot.username or "")
+        await safe_edit_msg(query.message, txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+        return
+
     if data == "act:help":
         await query.answer()
         await help_cmd(update, context)
@@ -1778,9 +1797,6 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
             except TelegramError:
                 pass
 
-        cfg = db.get_chat(chat.id) or {}
-        if not cfg.get("natural_chat_enabled", 1):
-            return
 
         # 1) Reply-to-Poll Doubt Solver ("samjha de", "explain", "kaise", "why", "doubt")
         replied = msg.reply_to_message
@@ -2138,3 +2154,115 @@ async def group_member_change_handler(update: Update, context: ContextTypes.DEFA
             )
         except TelegramError:
             pass
+
+
+# ---------- Viral Egoist Referral System (/refer) ----------
+def _build_refer_view(user, bot_username: str) -> tuple[str, InlineKeyboardMarkup]:
+    from urllib.parse import quote_plus
+
+    stats = db.get_referral_stats(user.id)
+    cnt = stats["count"]
+    badge = stats["badge"]
+    nxt_target = stats["next_target"]
+    nxt_desc = stats["next_desc"]
+    bar = progress_bar(min(cnt, nxt_target), max(1, nxt_target))
+    uname = (bot_username or "iKaiStudyBot").lstrip("@")
+    ref_link = f"https://t.me/{uname}?start=ref_{user.id}"
+    share_msg = (
+        "Main KAI pe free NEET/JEE NTA polls, instant photo/PDF doubt solver aur formula sheets use kar raha hoon — "
+        "mere link se join kar, +50 XP bonus milega 💀"
+    )
+    share_url = f"https://t.me/share/url?url={quote_plus(ref_link)}&text={quote_plus(share_msg)}"
+
+    top_rows = db.get_top_referrers(limit=5)
+    top_lines = []
+    for i, r in enumerate(top_rows, 1):
+        nm = " ".join((r.get("full_name") or "Aspirant").split()).strip() or "Aspirant"
+        top_lines.append(f"• <b>#{i}</b> {esc(nm)} — <code>{r['referrals_count']} refers</code>")
+    top_block = "\n".join(top_lines) if top_lines else "<i>First recruiter ban ja — leaderboard abhi khali hai!</i>"
+
+    text = (
+        f"<b>{sc('KAI • Egoist Squad Referrals')}</b>\n"
+        f"──────────────────────\n"
+        f"<b>{sc('Your Tier')}:</b> <code>{esc(badge)}</code>\n"
+        f"<b>{sc('Total Refers')}:</b> <code>{cnt}</code>  {bar}\n"
+        f"<b>{sc('Next Unlock')}:</b> {esc(nxt_desc)}\n\n"
+        f"<b>{sc('Milestones')}</b>\n"
+        f"• <b>1 Refer:</b> <code>+150 XP</code> · Arena Scout\n"
+        f"• <b>3 Refers:</b> <code>+500 Bonus XP</code> · Squad Leader\n"
+        f"• <b>5 Refers:</b> <code>+1000 Bonus XP</code> · Egoist Recruiter\n"
+        f"• <b>10 Refers:</b> <code>+2500 Bonus XP</code> · TOP 1% Elite Commander\n\n"
+        f"<b>{sc('Your Invite Link')}</b> (tap to copy):\n"
+        f"<code>{esc(ref_link)}</code>\n\n"
+        f"<b>{sc('Top Recruiters')}</b>\n"
+        f"{top_block}"
+    )
+    kb = InlineKeyboardMarkup(
+        [
+            [styled_btn(sc("Share Link & Earn +150 XP"), url=share_url, style="success")],
+            [styled_btn(sc("Back to Hub"), callback_data="menu:home", style="primary")],
+        ]
+    )
+    return text, kb
+
+
+async def refer_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _check_access(update, context):
+        return
+    user = update.effective_user
+    if not user:
+        return
+    db.upsert_user(user.id, user.username or "", user.full_name)
+    text, kb = _build_refer_view(user, context.bot.username or "")
+    await update.effective_message.reply_text(
+        text,
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+        disable_web_page_preview=True,
+    )
+
+
+async def vault_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Owner/Sudo command to inspect KAI's auto-saved Study Knowledge Vault (PDFs & video links)."""
+    user = update.effective_user
+    if not user or not db.is_sudo(user.id):
+        return
+    entries = db.list_vault_entries(limit=12)
+    total = db.get_vault_count()
+    lines = [
+        f"• <b>[{esc(e['source_type'].upper())}]</b> {esc(e['title'][:70])}"
+        for e in entries
+    ]
+    body = "\n".join(lines) if lines else "<i>Abhi khali hai — DM mein koi bhi PDF ya YouTube lecture link bhej, KAI auto-save karke yaad rakhega.</i>"
+    await update.effective_message.reply_text(
+        f"<b>{sc('KAI • Study Knowledge Vault')}</b> (<code>{total}</code>)\n"
+        f"──────────────────────\n"
+        f"{body}",
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
+    )
+
+
+async def checknews_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Owner/Sudo command to trigger live NEET/JEE Official News Radar immediately."""
+    user = update.effective_user
+    if not user or not db.is_sudo(user.id):
+        return
+    await _send_action(context.bot, update.effective_chat.id, ChatAction.TYPING)
+    from news_radar import check_and_broadcast_news
+
+    force = bool(context.args and context.args[0].lower() in ("force", "now", "test"))
+    g_cnt, u_cnt, headline = await check_and_broadcast_news(context.bot, force_latest=force)
+    if not headline:
+        await update.effective_message.reply_text(
+            "Abhi koi nayi NEET/JEE official notice nahi aayi (latest already broadcasted). Force test ke liye: <code>/checknews force</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    await update.effective_message.reply_text(
+        f"<b>{sc('KAI • News Radar Dispatched')}</b>\n"
+        f"──────────────────────\n"
+        f"<b>Headline:</b> {esc(headline[:180])}\n"
+        f"<b>Groups Pinned:</b> <code>{g_cnt}</code> · <b>DMs Sent:</b> <code>{u_cnt}</code>",
+        parse_mode=ParseMode.HTML,
+    )
