@@ -11,6 +11,7 @@ from telegram import BotCommand, Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
+    ChatJoinRequestHandler,
     ChatMemberHandler,
     CommandHandler,
     MessageHandler,
@@ -37,6 +38,8 @@ from quiz_handlers import (
     autoquiz_cmd,
     bookmarks_cmd,
     bot_added_to_group_handler,
+    group_join_request_handler,
+    group_member_change_handler,
     chapter_cmd,
     dailytop_cmd,
     genquiz_cmd,
@@ -399,6 +402,8 @@ def main() -> None:
 
     # Auto Group Setup Panel when added to any GC
     application.add_handler(ChatMemberHandler(bot_added_to_group_handler, ChatMemberHandler.MY_CHAT_MEMBER))
+    application.add_handler(ChatJoinRequestHandler(group_join_request_handler))
+    application.add_handler(ChatMemberHandler(group_member_change_handler, ChatMemberHandler.CHAT_MEMBER))
 
     # Callbacks
     application.add_handler(CallbackQueryHandler(owner_callback, pattern=r"^own:"))
@@ -427,7 +432,8 @@ def main() -> None:
     if application.job_queue:
         from datetime import time as _dtime, timezone as _tz, timedelta as _td
         application.job_queue.run_daily(_daily_exam_pulse_job, time=_dtime(hour=8, minute=30, tzinfo=_tz(_td(hours=5, minutes=30))), name="kai_daily_exam_pulse")
-    application.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
+    _allowed = list(dict.fromkeys(list(Update.ALL_TYPES) + [Update.CHAT_MEMBER, Update.CHAT_JOIN_REQUEST]))
+    application.run_polling(allowed_updates=_allowed, drop_pending_updates=True)
 
 
 if __name__ == "__main__":
