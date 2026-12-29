@@ -227,6 +227,8 @@ async def pick_smart_sticker(
     *,
     cooldown_sec: int = 45,
     prefer_send: bool = False,
+    exclude_file_id: str | None = None,
+    exclude_file_unique_id: str | None = None,
 ) -> str | None:
     """
     Pick ONE high-taste sticker from KAI's saved Sticker Bank when it naturally fits the moment.
@@ -238,7 +240,10 @@ async def pick_smart_sticker(
 
     bank = [
         item for item in db.get_sticker_bank()
-        if item.get("file_id") and not is_unsafe_sticker(item.get("description", ""), item.get("emoji", ""), item.get("set_name", ""))
+        if item.get("file_id")
+        and item.get("file_id") != exclude_file_id
+        and (not exclude_file_unique_id or item.get("file_unique_id") != exclude_file_unique_id)
+        and not is_unsafe_sticker(item.get("description", ""), item.get("emoji", ""), item.get("set_name", ""))
     ]
     if not bank:
         return None
@@ -247,8 +252,9 @@ async def pick_smart_sticker(
     if not prefer_send and len(kai_reply or "") > 320:
         return None
 
-    recent = _RECENT_SMART_STICKERS.setdefault(chat_id, deque(maxlen=8))
-    candidates = [item for item in bank if item["file_id"] not in recent] or bank
+    recent = _RECENT_SMART_STICKERS.setdefault(chat_id, deque(maxlen=15))
+    candidates = [item for item in bank if item["file_id"] not in recent] or list(bank)
+    random.shuffle(candidates)
     sample = candidates[:24]
 
     numbered = "\n".join(
