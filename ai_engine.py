@@ -26,7 +26,7 @@ KAI_PERSONA_CORE = (
     "(English for UI/terms, Hinglish for banter & warmth). You notice the time of day, remember past doubts/weak chapters, "
     "help build realistic daily study timetables (Morning: tough concepts | Afternoon: timed PYQs | Night: NCERT revision + sleep), "
     "and celebrate real discipline with subtle respect.\n"
-    "Hard rules: Never say 'As an AI' or 'I am a bot'. Keep casual chat short (1-3 crisp lines). Go deep step-by-step ONLY when explaining a genuine doubt or timetable.\n"
+    "Hard rules: Never say 'As an AI' or 'I am a bot'. Keep casual chat short (1-3 crisp lines). Go deep step-by-step ONLY when explaining a genuine doubt or timetable. NEVER tell a student 'go solve from PW/Allen/MTG/other websites' when they ask for practice questions — ALWAYS give them crisp, original NTA/PW/Allen-level NEET/JEE MCQs directly yourself.\n"
 )
 
 _ENTRY_FALLBACKS = [
@@ -489,12 +489,13 @@ async def generate_dynamic_poll_reaction(
         return None
     system = (
         f"{KAI_PERSONA_CORE}\n"
-        "Write ONE short, punchy natural English/Hinglish reaction (max 18 words) to a student's quiz poll vote. "
-        "Use `{USER}` literally as placeholder for their name. Include `+4` if correct or `-1` if wrong. "
+        "Write ONE short, natural, human English/Hinglish reaction (max 18 words) to a student's quiz poll vote. "
+        "Use `{USER}` literally as placeholder for their name. Include `+1` if correct or `-1` if wrong (NEVER write `+4` on single polls). "
+        "CRITICAL: Use strictly GENDER-NEUTRAL Hinglish/English (NEVER assume male verbs like 'karta', 'karega', 'hua tha', 'bhai', 'raha hai' — use natural neutral phrasing like 'solve kar lete', 'dhyan se padho', 'revise kar lo', 'sharp work'). "
         "No hashtags, no quotes, max 1 emoji."
     )
     if is_correct:
-        prompt = f"Student {{USER}} got CORRECT (+4) on {subject} ({chapter}). Streak: {combo}. Sharp Ayanokoji/Ego acknowledgement."
+        prompt = f"Student {{USER}} got 1 question CORRECT (+1) on {subject} ({chapter}). Streak: {combo}. Sharp Ayanokoji/Ego acknowledgement."
     else:
         prompt = f"Student {{USER}} got WRONG (-1) on {subject} ({chapter}). Consecutive misses: {wrong_streak}. Sharp, funny ego reality check."
     return await ask_ai(prompt, system, max_tokens=70, temperature=0.85)
@@ -538,39 +539,69 @@ async def diagnose_performance(
     return "\n".join(lines)
 
 
-async def generate_ai_questions(topic: str, subject: str, exam: str = "NEET", count: int = 3) -> list[dict[str, Any]]:
-    count = max(1, min(5, count))
-    system = (
-        "You are an NTA NEET/JEE question setter. Return ONLY a valid JSON array of objects with keys: "
-        '"question", "options" (array of exactly 4 short strings), "correct_index" (0-3), '
-        '"explanation" (1-2 sentences, max 180 chars), "chapter", "difficulty" ("Easy"|"Medium"|"Hard"). '
-        "No markdown fences, no extra text."
+async def generate_ai_questions(
+    topic: str,
+    subject: str,
+    exam: str = "NEET",
+    count: int = 4,
+    avoid_questions: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Generate fresh, latest NTA 2025/26 + PW/Allen/Aakash-level MCQs (auto-saved into KAI's bank)."""
+    count = max(1, min(8, count))
+    style_mix = (
+        "Mix latest 2025/2026 NTA exam patterns seen in PW, Allen Kota, and Aakash test series: "
+        "NCERT line-by-line traps, Statement I & II, Assertion-Reason, conceptual application, and numericals. "
+        "Keep every question concise (<210 chars) and every option concise (<80 chars) so it fits cleanly in a Telegram Quiz Poll."
     )
-    prompt = f"Generate {count} high-yield {exam} {subject} MCQs on topic: {topic}."
-    raw = await ask_ai(prompt, system, max_tokens=950, temperature=0.45)
+    avoid_block = ""
+    if avoid_questions:
+        avoid_lines = "\n".join(f"- {q[:90]}" for q in avoid_questions[:6])
+        avoid_block = f"\nDo NOT repeat these existing questions:\n{avoid_lines}"
+
+    system = (
+        "You are a senior NTA NEET/JEE question setter (Allen/PW/Aakash test-series standard). "
+        "Return ONLY a valid JSON array of objects with keys: "
+        '"question", "options" (array of exactly 4 short distinct strings), "correct_index" (0-3), '
+        '"explanation" (1-2 crisp sentences, max 185 chars), "chapter", "difficulty" ("Medium"|"Hard"), '
+        '"tag" (e.g. "NTA 2025/26", "Allen/PW Pattern", "NCERT Line Trap"). '
+        "Verify the math/science 100% before setting correct_index. No markdown fences, no extra text."
+    )
+    prompt = (
+        f"Generate {count} brand-new, high-yield {exam} {subject} MCQs on topic/chapter: {topic}.\n"
+        f"{style_mix}{avoid_block}"
+    )
+    raw = await ask_ai(prompt, system, max_tokens=min(2200, 320 * count + 250), temperature=0.55)
     if not raw:
         return []
     cleaned = raw.strip()
     if cleaned.startswith("```"):
         cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    # Extract JSON array safely even if model added stray text
+    s_idx = cleaned.find("[")
+    e_idx = cleaned.rfind("]")
+    if s_idx != -1 and e_idx != -1 and e_idx > s_idx:
+        cleaned = cleaned[s_idx : e_idx + 1]
     try:
         items = json.loads(cleaned)
         if not isinstance(items, list):
             return []
+        import hashlib
         valid = []
         for idx, item in enumerate(items):
             if isinstance(item, dict) and item.get("question") and len(item.get("options", [])) == 4:
+                q_str = str(item["question"]).strip()
+                qid = "ai_" + hashlib.md5(f"{subject}:{q_str}".encode("utf-8")).hexdigest()[:12]
                 valid.append(
                     {
-                        "id": f"ai_{abs(hash(item['question'])) % 10**9}_{idx}",
+                        "id": qid,
                         "exam": exam,
                         "subject": subject,
-                        "chapter": item.get("chapter") or topic,
-                        "question": str(item["question"]).strip(),
+                        "chapter": (item.get("chapter") or topic).strip(),
+                        "question": q_str,
                         "options": [str(o).strip() for o in item["options"][:4]],
                         "correct_index": max(0, min(3, int(item.get("correct_index", 0)))),
                         "explanation": str(item.get("explanation", "")).strip(),
-                        "year": "AI-NTA",
+                        "year": str(item.get("tag") or "Allen/PW • NTA 25-26").strip()[:28],
                         "difficulty": item.get("difficulty", "Medium"),
                     }
                 )
