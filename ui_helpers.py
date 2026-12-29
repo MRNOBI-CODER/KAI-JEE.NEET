@@ -10,6 +10,12 @@ _SMALL_CAPS_MAP = str.maketrans(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
     "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ",
 )
+_BOLD_SERIF_CAPS = dict(
+    zip(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "𝐀𝐁𝐂𝐃𝐄𝐅𝐆𝐇𝐈𝐉𝐊𝐋𝐌𝐍𝐎𝐏𝐐𝐑𝐒𝐓𝐔𝐕𝐖𝐗𝐘𝐙",
+    )
+)
 
 _SUP_MAP = str.maketrans("0123456789+-=()n", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ")
 _SUB_MAP = str.maketrans("0123456789+-=()", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎")
@@ -55,8 +61,21 @@ _LATEX_SYMBOLS = {
 
 
 def sc(text: str) -> str:
-    """Convert ASCII letters to crisp minimal small-caps for KAI UI headers & buttons."""
-    return str(text or "").translate(_SMALL_CAPS_MAP)
+    """Convert text to EGO signature mixed font: Bold Serif first letter + Small-Caps rest."""
+    s = str(text or "")
+    out: list[str] = []
+    new_word = True
+    for ch in s:
+        if ch.isascii() and ch.isalpha():
+            if new_word:
+                out.append(_BOLD_SERIF_CAPS.get(ch.upper(), ch))
+                new_word = False
+            else:
+                out.append(ch.translate(_SMALL_CAPS_MAP))
+        else:
+            out.append(ch)
+            new_word = not (ch.isalnum() or ch == "'")
+    return "".join(out)
 
 
 def esc(text: str) -> str:
