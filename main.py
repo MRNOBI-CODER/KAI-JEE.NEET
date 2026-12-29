@@ -81,7 +81,17 @@ async def _post_init(application: Application) -> None:
     scheduler.start()
     application.bot_data["auto_scheduler"] = scheduler
     counts = engine.get_counts()
-    logger.info("KAI v3.0 ready! Loaded %s questions: %s", counts["Total"], counts)
+    logger.info("KAI ready! Loaded %s questions: %s", counts["Total"], counts)
+    from logger_utils import send_log
+    from database import db
+    await send_log(
+        application.bot,
+        "BOT STARTED",
+        f"• <b>Bot:</b> @{application.bot.username}\n"
+        f"• <b>Memory:</b> {'MongoDB Cloud' if db.mongo.enabled else 'SQLite Local'}\n"
+        f"• <b>Questions:</b> {counts['Total']} (Bio {counts.get('Biology',0)} | Chem {counts.get('Chemistry',0)} | Phy {counts.get('Physics',0)} | Maths {counts.get('Mathematics',0)})\n"
+        f"• <b>Models:</b> <code>{config.GEMINI_MODEL}</code> → <code>{config.GROQ_MODEL}</code>",
+    )
 
 
 async def _post_shutdown(application: Application) -> None:
@@ -122,6 +132,7 @@ async def _sticker_or_gif_router(update: Update, context) -> None:
         chat_id=chat.id,
         mood=mood,
         reply_to_message_id=msg.message_id,
+        exclude_file_unique_id=(msg.sticker.file_unique_id if msg.sticker else None),
         force=False,
         cooldown_sec=50,
         auto_delete_sec=auto_del,
