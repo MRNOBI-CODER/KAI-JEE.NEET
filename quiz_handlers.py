@@ -36,7 +36,7 @@ from question_engine import engine, normalize_subject
 from roast_engine import send_gc_reaction
 from intent_router import detect_concept_misconception, detect_intent, extract_mood_tag
 from roast_engine import send_mood_sticker
-from sticker_brain import pick_smart_sticker
+from sticker_brain import extract_sticker_pack_name, import_sticker_pack, pick_smart_sticker
 from logger_utils import send_log
 from ui_helpers import accuracy_pct, esc, md_to_tg_html, progress_bar, sc, styled_btn, truncate_poll_text
 
@@ -47,6 +47,7 @@ USER_COMBOS: dict[tuple[int, int], int] = {}
 USER_WRONG_STREAK: dict[tuple[int, int], int] = {}
 BOT_START_TS = time.time()
 _YT_QUIZ_CACHE: dict[str, dict[str, Any]] = {}
+LAST_KAI_INTERACTION: dict[tuple[int, int], float] = {}
 
 
 def _normalize_fsub_target(raw: str) -> tuple[str | int | None, str]:
@@ -144,16 +145,20 @@ def _home_text(user_row: dict[str, Any]) -> str:
     stream = user_row.get("stream", "NEET")
     xp = int(user_row.get("xp", 0))
     streak = int(user_row.get("streak_days", 1))
+    uid = user_row.get("user_id")
+    raw_name = " ".join((user_row.get("full_name") or "Student").split()).strip() or "Student"
+    name_html = f'<a href="tg://user?id={uid}">{esc(raw_name)}</a>' if uid else esc(raw_name)
     return (
-        f"<b>{sc(db.get_bot_name())}</b>  ·  <code>{sc('NEET & JEE SMART COMPANION')}</code>\n"
-        f"──────────────────────\n"
-        f"<b>Aspirant:</b> {esc(user_row.get('full_name', 'Student'))}\n"
-        f"<b>Active Track:</b> {stream}  |  <b>Streak:</b> {streak}d\n"
-        f"<b>Standing:</b> {config.get_rank(xp)} (<code>{xp} XP</code>)\n\n"
-        f"<b>{sc('QUESTION BANK')}</b> — <b>{qc['Total']}</b> Verified MCQs\n"
-        f"Bio {qc['Biology']} · Chem {qc['Chemistry']} · Phy {qc['Physics']} · Maths {qc['Mathematics']}\n"
-        f"──────────────────────\n"
-        f"<i>Send a doubt, photo, or voice note anytime — or launch a timed NTA test below.</i>"
+        f"╭─ <b>{sc(db.get_bot_name())}</b>  ·  <code>{sc('NEET & JEE Companion')}</code>\n"
+        f"├─────────────────────\n"
+        f"│ <b>{sc('Aspirant')}:</b> {name_html}\n"
+        f"│ <b>{sc('Track')}:</b> <code>{stream}</code>  ·  <b>{sc('Streak')}:</b> <code>{streak}d</code>\n"
+        f"│ <b>{sc('Tier')}:</b> {esc(config.get_rank(xp))} (<code>{xp} XP</code>)\n"
+        f"├─────────────────────\n"
+        f"│ <b>{sc('Question Bank')}:</b> <code>{qc['Total']} MCQs</code> + Auto-Fresh\n"
+        f"│ Bio <code>{qc['Biology']}</code> · Chem <code>{qc['Chemistry']}</code> · Phy <code>{qc['Physics']}</code> · Maths <code>{qc['Mathematics']}</code>\n"
+        f"╰─────────────────────\n"
+        f"<i>Send any doubt, photo, link, PDF, or voice note — or launch a test below.</i>"
     )
 
 
@@ -194,21 +199,22 @@ def _home_keyboard(stream: str = "NEET") -> InlineKeyboardMarkup:
 # ---------- Sleek Admin-Only GC Setup Panel (MY_CHAT_MEMBER + /settings) ----------
 def _gc_setup_text(cfg: dict[str, Any]) -> str:
     mode = cfg.get("stream", "BOTH")
-    mode_label = "NEET Only" if mode == "NEET" else ("JEE Only" if mode == "JEE" else "Both (Separate Tracks)")
+    mode_label = "NEET Only" if mode == "NEET" else ("JEE Only" if mode == "JEE" else "Both (NEET + JEE)")
     auto_state = "ON" if cfg.get("auto_enabled") else "OFF"
     react_state = "ON" if cfg.get("reactions_enabled", 1) else "OFF"
     media_state = "ON" if cfg.get("media_reactions_enabled", 1) else "OFF"
     chat_state = "ON" if cfg.get("natural_chat_enabled", 1) else "OFF"
+    timer_lbl = "Open" if int(cfg.get("poll_timer") or 0) <= 0 else f"{cfg.get('poll_timer')}s"
     return (
-        f"<b>{sc('KAI • GROUP CONFIGURATION PANEL')}</b>\n"
-        f"──────────────────────\n"
-        f"• <b>Exam Mode:</b> {mode_label}\n"
-        f"• <b>Auto Quiz Polls:</b> {auto_state} ({cfg.get('subject', 'ALL')} · every {cfg.get('interval_minutes', 60)}m · {'No Timer (Open)' if int(cfg.get('poll_timer') or 0) <= 0 else str(cfg.get('poll_timer')) + 's timer'})\n"
-        f"• <b>Live Poll Reactions (+4 / -1):</b> {react_state}\n"
-        f"• <b>Reaction Stickers & GIFs:</b> {media_state}\n"
-        f"• <b>GC Chat & Photo/Reply Doubts:</b> {chat_state}\n"
-        f"──────────────────────\n"
-        f"<i>Group Admins can configure every module in one tap below.</i>"
+        f"╭─ <b>{sc('KAI • Group Control Panel')}</b>\n"
+        f"├─────────────────────\n"
+        f"│ <b>{sc('Exam Mode')}:</b> <code>{mode_label}</code>\n"
+        f"│ <b>{sc('Auto Quiz')}:</b> <code>{auto_state}</code> ({cfg.get('subject', 'ALL')} · {cfg.get('interval_minutes', 60)}m · {timer_lbl})\n"
+        f"│ <b>{sc('Poll Reactions')}:</b> <code>{react_state}</code> (+1 / -1)\n"
+        f"│ <b>{sc('Smart Stickers')}:</b> <code>{media_state}</code>\n"
+        f"│ <b>{sc('AI Chat & Doubts')}:</b> <code>{chat_state}</code>\n"
+        f"╰─────────────────────\n"
+        f"<i>Admins can toggle any module in one tap below.</i>"
     )
 
 
@@ -415,11 +421,13 @@ async def ping_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     up_min = int((time.time() - BOT_START_TS) // 60)
     qc = engine.get_counts()
     text = (
-        f"<b>{sc('KAI • SYSTEM STATUS')}</b>\n"
-        f"──────────────────────\n"
-        f"• <b>Latency:</b> <code>{ms} ms</code>\n"
-        f"• <b>Uptime:</b> <code>{up_min} min</code>\n"
-        f"• <b>Bank:</b> <code>{qc['Total']} MCQs</code>"
+        f"╭─ <b>{sc('KAI • System Status')}</b>\n"
+        f"├─────────────────────\n"
+        f"│ <b>{sc('Latency')}:</b> <code>{ms} ms</code>\n"
+        f"│ <b>{sc('Uptime')}:</b> <code>{up_min} min</code>\n"
+        f"│ <b>{sc('Question Bank')}:</b> <code>{qc['Total']} MCQs</code>\n"
+        f"│ <b>{sc('Sticker Bank')}:</b> <code>{len(db.get_sticker_bank())} curated</code>\n"
+        f"╰─────────────────────"
     )
     ping_media = db.get_ping_media()
     if ping_media:
@@ -434,26 +442,23 @@ async def ping_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = (
-        f"<b>{sc('KAI • COMMAND DIRECTORY')}</b>\n"
-        f"──────────────────────\n"
-        "<b>Quiz & Mock Engines</b>\n"
-        "• <code>/neet [subject]</code> — Instant NEET Quiz Poll\n"
-        "• <code>/jee [subject]</code> — Instant JEE Quiz Poll\n"
-        "• <code>/quiz [subject]</code> — Active Track Quiz Poll\n"
-        "• <code>/pyq [subject]</code> — Verified PYQ Archive Poll\n"
-        "• <code>/mock [subject] [count]</code> — Timed NTA (+4/-1) Mock + PDF\n"
-        "• <code>/chapter</code> · <code>/report</code> · <code>/bookmarks</code>\n\n"
-        "<b>AI Mentor & Multimodal Doubts</b>\n"
-        "• <code>/ask &lt;doubt&gt;</code> — Crisp concept + fastest exam trick\n"
-        "• <code>/genquiz &lt;subject&gt; &lt;topic&gt;</code> — Generate fresh NTA polls\n"
-        "• <code>/yt &lt;youtube_url&gt;</code> — Lecture Notes + 1-Tap Quiz Polls\n"
-        "• Send any <b>Photo</b>, <b>Voice Note</b>, <b>Video Clip</b>, or reply to a poll with <i>'samjha de'</i>\n\n"
-        "<b>Group Automation & Standings</b>\n"
-        "• <code>/settings</code> — Admin Interactive GC Setup Panel\n"
-        "• <code>/autoquiz [min] [NEET|JEE|BOTH] [subject]</code> · <code>/stopquiz</code>\n"
-        "• <code>/leaderboard</code> — Separate NEET / JEE Group Standings\n"
-        "• <code>/dailytop</code> — Daily Universal Top 50 (Last 24h)\n"
-        "• <code>/profile</code> · <code>/ping</code>"
+        f"╭─ <b>{sc('KAI • Command Directory')}</b>\n"
+        f"├─────────────────────\n"
+        f"│ <b>{sc('Quiz & Mock Engines')}</b>\n"
+        "│ • <code>/neet</code> · <code>/jee</code> · <code>/quiz</code> · <code>/pyq</code>\n"
+        "│ • <code>/mock [subject] [count]</code> — Timed NTA (+4/-1)\n"
+        "│ • <code>/chapter</code> · <code>/report</code> · <code>/bookmarks</code>\n"
+        f"├─────────────────────\n"
+        f"│ <b>{sc('AI Mentor & Multimodal')}</b>\n"
+        "│ • <code>/ask &lt;doubt&gt;</code> — Concept + exam trick\n"
+        "│ • <code>/genquiz &lt;subject&gt; &lt;topic&gt;</code> — Fresh PW/Allen polls\n"
+        "│ • <code>/yt &lt;url&gt;</code> — Smart Lecture Notes + Quiz\n"
+        "│ • Drop any <b>Photo</b>, <b>PDF</b>, <b>Voice</b>, <b>Link</b>, or reply to a poll\n"
+        f"├─────────────────────\n"
+        f"│ <b>{sc('Group & Standings')}</b>\n"
+        "│ • <code>/settings</code> · <code>/autoquiz</code> · <code>/stopquiz</code>\n"
+        "│ • <code>/leaderboard</code> · <code>/dailytop</code> · <code>/profile</code>\n"
+        f"╰─────────────────────"
     )
     await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML)
 
@@ -882,24 +887,27 @@ async def video_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 async def _run_youtube_analysis(msg, user, url_text: str) -> None:
     user_row = db.upsert_user(user.id, user.username or "", user.full_name)
-    wait = await msg.reply_text("Extracting YouTube lecture & building NEET/JEE brief...")
+    wait = await msg.reply_text("Checking link...")
     yt_info = await fetch_youtube_context(url_text)
     if not yt_info:
         await wait.edit_text("Invalid YouTube link. Send a valid youtube.com or youtu.be URL.")
         return
-    summary = await analyze_youtube_lecture(yt_info, stream=user_row.get("stream", "NEET/JEE"))
+    is_study, summary = await analyze_youtube_lecture(yt_info, stream=user_row.get("stream", "NEET/JEE"))
+    if not is_study:
+        await wait.edit_text(md_to_tg_html(summary[:1200]), parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        return
     vid = yt_info["video_id"]
     _YT_QUIZ_CACHE[vid] = {"title": yt_info["title"], "stream": user_row.get("stream", "NEET")}
     kb = InlineKeyboardMarkup(
         [[styled_btn(sc("Quiz Me On This Lecture (3 Polls)"), callback_data=f"ytquiz:{vid}", style="success")]]
     )
     out = (
-        f"<b>{sc('YOUTUBE LECTURE BRIEF')}</b>\n"
-        f"<b>{esc(yt_info['title'])}</b> · <i>{esc(yt_info['author'])}</i>\n"
-        f"──────────────────────\n"
+        f"╭─ <b>{sc('YouTube Lecture Brief')}</b>\n"
+        f"│ <b>{esc(yt_info['title'])}</b> · <i>{esc(yt_info['author'])}</i>\n"
+        f"├─────────────────────\n"
         f"{md_to_tg_html(summary[:3400])}"
     )
-    await wait.edit_text(out, parse_mode=ParseMode.HTML, reply_markup=kb)
+    await wait.edit_text(out, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
 
 
 async def _run_web_link_analysis(msg, user, url: str, user_note: str = "", is_group: bool = False) -> None:
@@ -941,16 +949,19 @@ async def _run_web_link_analysis(msg, user, url: str, user_note: str = "", is_gr
         await wait.edit_text("Is page pe readable text nahi mila (JavaScript-only page). Question ka screenshot bhej de.")
         return
 
-    ans = await analyze_web_link(info, user_note=user_note, stream=stream, user_id=user.id, is_group=is_group)
+    is_study, ans = await analyze_web_link(info, user_note=user_note, stream=stream, user_id=user.id, is_group=is_group)
+    if not is_study:
+        await wait.edit_text(md_to_tg_html(ans[:1200]), parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        return
     cache_key = f"w{abs(hash(info['url'])) % 10**8}"
     _YT_QUIZ_CACHE[cache_key] = {"title": info.get("title") or info.get("domain", "Topic"), "stream": stream}
     kb = InlineKeyboardMarkup(
         [[styled_btn(sc("Quiz Me On This Link (3 Polls)"), callback_data=f"ytquiz:{cache_key}", style="success")]]
     )
     out = (
-        f"<b>{sc('LINK ANALYSIS')}</b> · <i>{esc(info.get('domain', 'Web'))}</i>\n"
-        f"<b>{esc((info.get('title') or '')[:120])}</b>\n"
-        f"──────────────────────\n"
+        f"╭─ <b>{sc('Link Analysis')}</b> · <i>{esc(info.get('domain', 'Web'))}</i>\n"
+        f"│ <b>{esc((info.get('title') or '')[:120])}</b>\n"
+        f"├─────────────────────\n"
         f"{md_to_tg_html(ans[:3400])}"
     )
     await wait.edit_text(out, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
@@ -1013,7 +1024,7 @@ async def genquiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     wait = await update.effective_message.reply_text(f"Generating NTA {subject} questions on {esc(topic)}...", parse_mode=ParseMode.HTML)
     qs = await generate_ai_questions(topic=topic, subject=subject, exam=exam, count=3)
     if not qs:
-        await wait.edit_text("AI question generation unavailable. Configure GEMINI_API_KEY or GROQ_API_KEY.")
+        await wait.edit_text("Fresh question engine abhi busy hai — 10 second baad dubara try kar, ya `/quiz` se instant poll laga!")
         return
     db.add_custom_questions(qs, added_by=update.effective_user.id if update.effective_user else 0)
     engine.reload()
@@ -1057,18 +1068,23 @@ def _format_daily_universal_text(track: str = "ALL") -> str:
 
 def _format_group_leaderboard_text(chat_id: int, track: str = "ALL") -> str:
     rows = db.get_chat_leaderboard(chat_id, limit=10, track=track)
-    title = f"GROUP STANDINGS • {track}" if track != "ALL" else "GROUP STANDINGS • ALL"
+    title = f"Group Standings • {track}" if track != "ALL" else "Group Standings • All"
     lines = []
     for i, r in enumerate(rows, 1):
-        g_rank, d_rank = db.get_user_ranks(int(r["user_id"]))
+        uid = int(r["user_id"])
+        g_rank, d_rank = db.get_user_ranks(uid)
+        cname = " ".join((r.get("full_name") or "Aspirant").split()).strip() or "Aspirant"
+        mention = f'<a href="tg://user?id={uid}">{esc(cname)}</a>'
         lines.append(
-            f"<b>#{i}</b> {esc(r['full_name'])} — <code>{r['nta_score']} pts</code>\n"
-            f"   Correct: {r['correct_ans']} · Wrong: {r['wrong_ans']} · Global #{g_rank or '-'} · Daily #{d_rank or '-'}"
+            f"│ <b>#{i}</b> {mention} — <code>{r['nta_score']} pts</code>\n"
+            f"│    ✓ {r['correct_ans']} · ✗ {r['wrong_ans']} · Global #{g_rank or '-'} · Daily #{d_rank or '-'}"
         )
+    body = "\n".join(lines) if lines else "│ <i>No scores recorded on this track yet.</i>"
     return (
-        f"<b>{sc(title)}</b>\n"
-        f"──────────────────────\n"
-        + ("\n".join(lines) if lines else "<i>No scores recorded on this track yet.</i>")
+        f"╭─ <b>{sc(title)}</b>\n"
+        f"├─────────────────────\n"
+        f"{body}\n"
+        f"╰─────────────────────"
     )
 
 
@@ -1117,27 +1133,79 @@ async def leaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     )
 
 
+def _accuracy_bar(pct: float) -> str:
+    filled = max(0, min(10, int(round(pct / 10.0))))
+    return "█" * filled + "░" * (10 - filled)
+
+
 async def profile_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await _check_access(update, context):
         return
-    user = update.effective_user
-    if not user:
+    msg = update.effective_message
+    caller = update.effective_user
+    if not caller or not msg:
         return
-    mem = db.get_student_memory_context(user.id)
-    u = db.upsert_user(user.id, user.username or "", user.full_name)
-    g_rank, d_rank = db.get_user_ranks(user.id)
-    weak_str = ", ".join(mem["weak_chapters"]) or "None logged"
+    # Support checking another member's profile by replying to their message in a group
+    target_user = caller
+    if msg.reply_to_message and msg.reply_to_message.from_user and not msg.reply_to_message.from_user.is_bot:
+        target_user = msg.reply_to_message.from_user
+
+    mem = db.get_student_memory_context(target_user.id)
+    u = db.upsert_user(target_user.id, target_user.username or "", target_user.full_name)
+    g_rank, d_rank = db.get_user_ranks(target_user.id)
+
+    clean_name = " ".join((u.get("full_name") or "Aspirant").split()).strip() or "Aspirant"
+    mention = f'<a href="tg://user?id={target_user.id}">{esc(clean_name)}</a>'
+    uname = (target_user.username or u.get("username") or "").strip().lstrip("@")
+    user_line = f"{mention}  (<code>@{esc(uname)}</code>)" if uname else mention
+
+    acc = float(mem.get("accuracy") or 0.0)
+    bar = _accuracy_bar(acc)
+    weak_list = (mem.get("weak_chapters") or [])[:3]
+    weak_str = "\n".join(f"  • {esc(w)}" for w in weak_list) if weak_list else "  • None logged yet"
+
     text = (
-        f"<b>{sc('ASPIRANT PROFILE')}</b>\n"
+        f"<b>{sc('Aspirant Profile')}</b>\n"
         f"──────────────────────\n"
-        f"<b>Name:</b> {esc(u['full_name'])}\n"
-        f"<b>Track:</b> {u['stream']}  |  <b>Streak:</b> {u['streak_days']}d\n"
-        f"<b>Tier:</b> {config.get_rank(u['xp'])} (<code>{u['xp']} XP</code>)\n"
-        f"<b>Ranks:</b> Global #{g_rank or 'N/A'} · Daily #{d_rank or 'N/A'}\n"
-        f"<b>Accuracy:</b> {mem['accuracy']}% (+{u['correct_count']} / -{u['wrong_count']})\n"
-        f"<b>Weak Focus:</b> {esc(weak_str)}"
+        f"<b>{sc('User')}:</b> {user_line}\n"
+        f"<b>{sc('Track')}:</b> <code>{u['stream']}</code>  |  <b>{sc('Streak')}:</b> <code>{u['streak_days']}d</code>\n"
+        f"<b>{sc('Tier')}:</b> {esc(config.get_rank(u['xp']))} (<code>{u['xp']} XP</code>)\n"
+        f"<b>{sc('Ranks')}:</b> Global <code>#{g_rank or '—'}</code> · Daily <code>#{d_rank or '—'}</code>\n"
+        f"<b>{sc('Accuracy')}:</b> <code>{acc}%</code> (+{u['correct_count']} / -{u['wrong_count']})\n"
+        f"<code>{bar}</code>\n"
+        f"<b>{sc('Weak Focus')}:</b>\n{weak_str}"
     )
-    await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML)
+
+    kb = InlineKeyboardMarkup(
+        [
+            [
+                styled_btn(sc("Instant Poll"), callback_data="act:quick_poll", style="primary"),
+                styled_btn(sc("Leaderboards"), callback_data="act:leaderboard", style="success"),
+            ]
+        ]
+    )
+
+    # Fetch user's live Telegram PFP (OLIVIA-style); fallback cleanly to text if hidden/absent
+    pfp_file_id: str | None = None
+    try:
+        photos = await context.bot.get_user_profile_photos(target_user.id, limit=1)
+        if photos and photos.photos and photos.photos[0]:
+            pfp_file_id = photos.photos[0][-1].file_id
+    except TelegramError:
+        pass
+
+    if pfp_file_id:
+        try:
+            await msg.reply_photo(
+                photo=pfp_file_id,
+                caption=text[:1020],
+                parse_mode=ParseMode.HTML,
+                reply_markup=kb,
+            )
+            return
+        except TelegramError:
+            pass
+    await msg.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 async def bookmarks_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1299,7 +1367,7 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
         subj = "Biology" if stream == "NEET" else "Physics"
         qs = await generate_ai_questions(topic=topic, subject=subj, exam=stream, count=3)
         if not qs:
-            await query.message.reply_text("AI quiz generation requires GEMINI_API_KEYS or GROQ_API_KEYS.")
+            await query.message.reply_text("Fresh quiz generator abhi busy hai — thodi der baad tap kar ya `/quiz` use kar le.")
             return
         chat_cfg = db.get_chat(query.message.chat_id) or {}
         timer_sec = int(chat_cfg.get("poll_timer", 45)) if query.message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 45
@@ -1596,6 +1664,27 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
             return
 
     # Auto-detect YouTube lecture links in DM or when addressing KAI in GC
+    # Direct sticker pack link auto-import for Owner/Sudo in DM
+    if chat.type == ChatType.PRIVATE and db.is_sudo(user.id):
+        direct_pack = extract_sticker_pack_name(text)
+        if direct_pack:
+            wait = await msg.reply_text(f"Importing sticker pack <code>{esc(direct_pack)}</code> into KAI Bank...", parse_mode=ParseMode.HTML)
+            try:
+                saved, scanned, skipped = await import_sticker_pack(context.bot, direct_pack, max_stickers=30)
+                await wait.edit_text(
+                    f"╭─ <b>{sc('Sticker Pack Imported')}</b>\n"
+                    f"├─────────────────────\n"
+                    f"│ <b>Pack:</b> <a href=\"https://t.me/addstickers/{esc(direct_pack)}\">{esc(direct_pack)}</a>\n"
+                    f"│ <b>Saved:</b> <code>{saved}/{scanned}</code>  ·  <b>Skipped:</b> <code>{skipped}</code>\n"
+                    f"│ <b>Total Bank:</b> <code>{len(db.get_sticker_bank())} stickers</code>\n"
+                    f"╰─────────────────────",
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
+            except Exception as exc:
+                await wait.edit_text(f"Pack import failed: <code>{esc(str(exc)[:180])}</code>", parse_mode=ParseMode.HTML)
+            return
+
     if extract_youtube_id(text):
         await _run_youtube_analysis(msg, user, text)
         return
@@ -1741,16 +1830,17 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
     clean_ans, mood = extract_mood_tag(raw_ans)
     db.append_student_chat(user.id, "user", text)
     db.append_student_chat(user.id, "kai", clean_ans)
+    LAST_KAI_INTERACTION[(chat.id, user.id)] = time.monotonic()
     await msg.reply_text(md_to_tg_html(clean_ans[:3800]), parse_mode=ParseMode.HTML)
 
     # Rare, contextual sticker ONLY from KAI's curated Sticker Bank (180s cooldown, never on long doubts)
     async def _maybe_send_curated_sticker() -> None:
         try:
-            fid = await pick_smart_sticker(chat.id, text, clean_ans, cooldown_sec=180)
+            fid = await pick_smart_sticker(chat.id, text, clean_ans, cooldown_sec=45)
             if fid:
                 await msg.reply_sticker(sticker=fid)
         except Exception:
             pass
 
-    if len(clean_ans) < 260 and db.get_sticker_bank():
+    if len(clean_ans) < 320 and db.get_sticker_bank():
         asyncio.create_task(_maybe_send_curated_sticker())
