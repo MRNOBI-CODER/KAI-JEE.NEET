@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import random
+import re
 import time
 from typing import Any
 
@@ -154,6 +155,75 @@ async def _call_openai_compat(
     return None
 
 
+
+async def _call_groq_vision(
+    prompt: str,
+    system: str,
+    image_bytes: bytes,
+    inline_mime: str = "image/jpeg",
+    max_tokens: int = 750,
+    temperature: float = 0.3,
+) -> str | None:
+    """Fallback vision call via Groq multimodal model when Gemini Vision is unavailable."""
+    if not config.GROQ_API_KEYS or not image_bytes:
+        return None
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    data_uri = f"data:{inline_mime or 'image/jpeg'};base64,{b64}"
+    payload = {
+        "model": "meta-llama/llama-4-scout-17b-16e-instruct",
+        "messages": [
+            {"role": "system", "content": system},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": data_uri}},
+                ],
+            },
+        ],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    async with httpx.AsyncClient(timeout=28) as client:
+        for key in config.GROQ_API_KEYS:
+            headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+            try:
+                resp = await client.post("https://api.groq.com/openai/v1/chat/completions", headers=headers, json=payload)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    txt = data["choices"][0]["message"]["content"].strip()
+                    if txt:
+                        return txt
+                logger.warning("Groq vision failed (%s): %s", resp.status_code, resp.text[:160])
+            except Exception as exc:
+                logger.warning("Groq vision error: %s", exc)
+    return None
+
+
+_NON_STUDY_HINTS = re.compile(
+    r"\b(slowed|reverb|phonk|lofi|lo-fi|official\s*video|official\s*audio|music\s*video|full\s*song|lyric|lyrics|"
+    r"remix|mashup|bgm|amv|edit|montage|gameplay|valorant|bgmi|pubg|free\s*fire|minecraft|gta|vlog|prank|roast|"
+    r"standup|comedy|trailer|teaser|movie|web\s*series|episode|status\s*video|reels|ringtone|dj\s*mix|"
+    r"bass\s*boosted|sped\s*up|nightcore|funk|brazilian\s*phonk|sente\s*mais|spotify|soundcloud|instagram\.com/reel)\b",
+    re.IGNORECASE,
+)
+
+_STUDY_HINTS = re.compile(
+    r"\b(ncert|neet|jee|physics|chemistry|biology|maths|mathematics|organic|inorganic|physical\s*chem|"
+    r"calculus|trigonometry|mechanics|optics|genetics|cell\s*cycle|thermodynamics|electrostatics|magnetism|"
+    r"lecture|one\s*shot|pyq|mcq|revision|syllabus|chapter|formula|derivation|allen|aakash|pw|physics\s*wallah|"
+    r"vedantu|toppr|doubtnut|sarthaks|unacademy|byjus|nta|cbse|class\s*11|class\s*12|mock\s*test|solution|theorem)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_obvious_non_study_link(title: str, author: str = "", url: str = "") -> bool:
+    blob = f"{title} {author} {url}".strip()
+    if _STUDY_HINTS.search(blob):
+        return False
+    return bool(_NON_STUDY_HINTS.search(blob))
+
+
 async def ask_ai(
     prompt: str,
     system: str = KAI_PERSONA_CORE,
@@ -162,17 +232,21 @@ async def ask_ai(
 ) -> str | None:
     # Groq-first for instant (~0.4s) text responses; automatic fallback to Gemini & OpenAI
     if config.GROQ_API_KEYS:
-        res = await _call_openai_compat(
-            "https://api.groq.com/openai/v1",
-            config.GROQ_API_KEYS,
-            config.GROQ_MODEL,
-            prompt,
-            system,
-            max_tokens=max_tokens,
-            temperature=temperature,
-        )
-        if res:
-            return scrub_leaks(res)
+        groq_models = [config.GROQ_MODEL]
+        if "llama-3.1-8b-instant" not in groq_models:
+            groq_models.append("llama-3.1-8b-instant")
+        for g_model in groq_models:
+            res = await _call_openai_compat(
+                "https://api.groq.com/openai/v1",
+                config.GROQ_API_KEYS,
+                g_model,
+                prompt,
+                system,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+            if res:
+                return scrub_leaks(res)
     res = await _call_gemini(prompt, system, max_tokens=max_tokens, temperature=temperature)
     if res:
         return scrub_leaks(res)
@@ -223,10 +297,7 @@ async def solve_doubt(doubt_text: str, student_mem: dict[str, Any] | None = None
     reply = await ask_ai(doubt_text, system, max_tokens=600, temperature=0.35)
     if reply:
         return scrub_leaks(reply)
-    return (
-        "AI engine abhi offline hai — owner ko `.env` me free `GEMINI_API_KEYS` ya `GROQ_API_KEYS` set karni hogi. "
-        "Tab tak `/quiz` ya `/mock` se grind jaari rakh!"
-    )
+    return "Abhi thoda heavy load chal raha hai — 10 second baad dubara pooch le, tab tak `/quiz` se grind jaari rakh."
 
 
 async def solve_photo_doubt(image_bytes: bytes, caption: str = "", stream: str = "NEET/JEE") -> str:
@@ -235,13 +306,17 @@ async def solve_photo_doubt(image_bytes: bytes, caption: str = "", stream: str =
         f"Read this {stream} question image carefully. Reply in natural English + Hinglish with:\n"
         "• Final Answer / Correct Option first\n"
         "• 2-3 line crisp step-by-step logic\n"
-        "• Fastest exam trick (clean text, no raw LaTeX backslashes)."
+        "• Fastest exam trick (clean text, no raw LaTeX backslashes).\n"
+        "If the image is NOT a study question (e.g. a meme, screenshot, selfie, or random pic), react naturally in 1-2 short cool lines as KAI without forcing a solution."
     )
-    prompt = caption.strip() or "Solve this NEET/JEE question cleanly and give the fastest shortcut."
+    prompt = caption.strip() or "Is image ko dhyan se dekh — agar NEET/JEE doubt hai toh cleanly solve kar, warna natural KAI reaction de."
     res = await _call_gemini(prompt, system, inline_bytes=image_bytes, inline_mime="image/jpeg", max_tokens=750, temperature=0.25)
     if res:
         return scrub_leaks(res)
-    return "Photo doubt solver requires a free GEMINI_API_KEY in `.env`. Tab tak `/ask <question>` use kar le!"
+    res2 = await _call_groq_vision(prompt, system, image_bytes, inline_mime="image/jpeg", max_tokens=750, temperature=0.25)
+    if res2:
+        return scrub_leaks(res2)
+    return "Photo abhi clearly load nahi ho payi — question ko 1 line me type kar ke `/ask` me bhej de, turant solve kar dunga."
 
 
 async def solve_voice_doubt(audio_bytes: bytes, stream: str = "NEET/JEE") -> str:
@@ -261,11 +336,11 @@ async def solve_voice_doubt(audio_bytes: bytes, stream: str = "NEET/JEE") -> str
     )
     if res:
         return scrub_leaks(res)
-    return "Voice note analysis needs a free GEMINI_API_KEY in `.env`. Text me bhej de tab tak!"
+    return "Voice note abhi clear process nahi hua — text me bhej de, seedha answer deta hu."
 
 
 async def solve_video_doubt(video_bytes: bytes, caption: str = "", stream: str = "NEET/JEE") -> str:
-    """Watch a short lecture clip or question video via Gemini multimodal video understanding."""
+    """Watch a short lecture clip or question video via multimodal video understanding."""
     system = (
         f"{KAI_PERSONA_CORE}\n"
         f"Watch this {stream} study/question video clip carefully. Reply in natural English + Hinglish:\n"
@@ -277,36 +352,60 @@ async def solve_video_doubt(video_bytes: bytes, caption: str = "", stream: str =
     res = await _call_gemini(prompt, system, inline_bytes=video_bytes, inline_mime="video/mp4", max_tokens=800, temperature=0.35)
     if res:
         return scrub_leaks(res)
-    return "Video analysis requires a free GEMINI_API_KEY in `.env` (and video size under 18 MB)."
+    return "Video clip abhi analyze nahi ho paya — uska screenshot ya topic naam bhej de, turant samjha dunga."
 
 
-async def analyze_youtube_lecture(yt_info: dict[str, Any], stream: str = "NEET/JEE") -> str:
-    """Turn any NEET/JEE YouTube lecture link into crisp notes, formulas, traps & revision takeaways."""
-    title = yt_info.get("title", "YouTube Lecture")
+async def analyze_youtube_lecture(yt_info: dict[str, Any], stream: str = "NEET/JEE") -> tuple[bool, str]:
+    """
+    Smart YouTube link analyzer:
+    - If it is a song, phonk, gaming, vlog, meme, movie, or non-study video -> returns (False, natural KAI callout).
+    - If it is an actual study/NEET/JEE lecture -> returns (True, crisp notes + formulas + NTA trap).
+    """
+    title = yt_info.get("title", "YouTube Video")
     author = yt_info.get("author", "")
     transcript = yt_info.get("transcript", "")
+    url = yt_info.get("url", "")
+
+    if _is_obvious_non_study_link(title, author, url):
+        non_study_sys = (
+            f"{KAI_PERSONA_CORE}\n"
+            "A NEET/JEE student just dropped a non-study YouTube link (song, phonk, music, gaming, meme, or entertainment) in chat. "
+            "React naturally in 1-2 short, sharp, cool, slightly playful senior lines in Hinglish/English — "
+            "tease them lightly about watching/listening to this instead of studying, mention the vibe/title naturally, "
+            "and nudge them back to focus after a quick break. Max 32 words. Never mention AI, APIs, or bots."
+        )
+        res = await ask_ai(f"Video Title: {title}\nChannel: {author}", non_study_sys, max_tokens=110, temperature=0.8)
+        if res:
+            return False, scrub_leaks(res)
+        return False, f"Padhai chhod ke <b>{title}</b> chal raha hai? 2 minute vibe kar le, fir wapas NCERT pe aa."
 
     system = (
         f"{KAI_PERSONA_CORE}\n"
-        f"Analyze this {stream} YouTube lecture for a serious aspirant in natural English + Hinglish.\n"
-        "Give:\n"
-        "1) Core Topic & High-Yield Concepts (3-5 crisp bullets)\n"
-        "2) Must-Remember Formulas / NCERT Facts\n"
-        "3) Common NTA Exam Trap to watch out for\n"
-        "Keep it punchy, scannable, under 230 words. No raw LaTeX backslashes."
+        f"You are inspecting a YouTube link shared by a {stream} student.\n"
+        "FIRST decide if this video is actually educational/study-related OR non-study entertainment (music, song, phonk, gaming, vlog, comedy, movie, random edit).\n"
+        "- If NON-STUDY: Start your reply with `[NON_STUDY]` followed by 1-2 short, natural, cool & slightly playful Hinglish/English lines calling them out for watching/listening to this instead of studying (max 32 words).\n"
+        "- If STUDY LECTURE: Start your reply with `[STUDY]` followed by:\n"
+        "  1) Core Topic & High-Yield Concepts (3-5 crisp bullets)\n"
+        "  2) Must-Remember Formulas / NCERT Facts\n"
+        "  3) Common NTA Exam Trap to watch out for\n"
+        "Keep study notes punchy, scannable, under 230 words. No raw LaTeX backslashes."
     )
     if transcript:
         prompt = f"Title: {title}\nChannel: {author}\nTranscript excerpt:\n{transcript[:8500]}"
     else:
         prompt = (
-            f"Title: {title}\nChannel: {author}\nURL: {yt_info.get('url')}\n"
-            "(Captions unavailable — summarize the exact high-yield NEET/JEE concepts, formulas, and NTA traps "
-            "students must master for this topic title.)"
+            f"Title: {title}\nChannel: {author}\nURL: {url}\n"
+            "(Decide STUDY vs NON_STUDY accurately from the title and channel.)"
         )
-    res = await ask_ai(prompt, system, max_tokens=700, temperature=0.35)
+    res = await ask_ai(prompt, system, max_tokens=700, temperature=0.4)
     if res:
-        return scrub_leaks(res)
-    return f"Lecture detected: {title} ({author}). Configure GEMINI_API_KEYS or GROQ_API_KEYS to unlock full AI notes."
+        clean = scrub_leaks(res).strip()
+        if clean.upper().startswith("[NON_STUDY]"):
+            return False, clean[11:].strip()
+        if clean.upper().startswith("[STUDY]"):
+            return True, clean[7:].strip()
+        return True, clean
+    return False, f"Link dekh liya ({title}) — abhi thoda load chal raha hai, 10 sec baad bhej ya direct topic pooch le."
 
 
 async def analyze_web_link(
@@ -315,33 +414,57 @@ async def analyze_web_link(
     stream: str = "NEET/JEE",
     user_id: int | None = None,
     is_group: bool = False,
-) -> str:
-    """Read any direct webpage/question URL (Toppr, Doubtnut, Vedantu, NCERT, PW, etc.) and answer smartly as KAI."""
+) -> tuple[bool, str]:
+    """
+    Smart direct webpage analyzer:
+    - Study/Q&A/NCERT/technical page -> returns (True, crisp solution/notes).
+    - Non-study/entertainment/song/social page -> returns (False, natural KAI callout).
+    """
     title = web_info.get("title") or web_info.get("domain") or "Web Link"
     domain = web_info.get("domain") or ""
     body = (web_info.get("text") or "").strip()
+    url = web_info.get("url") or ""
     vip_ctx = get_vip_context(user_id, is_group=is_group)
+
+    if _is_obvious_non_study_link(title, domain, url):
+        non_study_sys = (
+            f"{KAI_PERSONA_CORE}\n"
+            "A student just dropped a non-study entertainment/music/social link. "
+            "React naturally in 1-2 short, cool, slightly playful Hinglish/English senior lines teasing them about getting distracted from studies. Max 32 words."
+            f"{KAI_PRIVACY_SHIELD}" + (f"\n{vip_ctx}" if vip_ctx else "")
+        )
+        res = await ask_ai(f"Site: {domain} | Title: {title}\nNote: {user_note}", non_study_sys, max_tokens=110, temperature=0.8)
+        if res:
+            return False, scrub_leaks(res)
+        return False, f"Padhai ke time <b>{title}</b> khol ke baitha hai? Break jaldi khatam kar aur wapas focus pe aa."
 
     system = (
         f"{KAI_PERSONA_CORE}\n"
         f"You are analyzing a direct web link shared by a {stream} aspirant.\n"
         "SMART MODE:\n"
-        "- If the page contains a specific NEET/JEE question or MCQ: state the exact Final Answer clearly first, "
-        "then give the crisp step-by-step concept/derivation and the fastest exam shortcut / NTA trap to avoid.\n"
-        "- If the page is an article/notes/NCERT topic: give 3-5 high-yield bullets, must-remember formulas/facts, and 1 common NTA trap.\n"
-        "- Keep it crisp, scannable, under 260 words, natural English/Hinglish. No raw LaTeX backslashes.\n"
+        "- FIRST check if the page is NON-STUDY (song, lyrics, meme, gaming, social media, shopping, random entertainment). "
+        "If NON-STUDY, start with `[NON_STUDY]` followed by 1-2 short, natural, cool & slightly playful Hinglish/English senior lines calling out the distraction (max 32 words).\n"
+        "- If STUDY / Q&A / NCERT / SCIENCE / MATH: start with `[STUDY]` then:\n"
+        "  • If it has a specific question/MCQ: state the exact Final Answer clearly first, then crisp step-by-step logic + fastest exam shortcut/NTA trap.\n"
+        "  • If it is notes/article: give 3-5 high-yield bullets, must-remember formulas/facts, and 1 NTA trap.\n"
+        "Keep it crisp, scannable, under 260 words, natural English/Hinglish. No raw LaTeX backslashes.\n"
         f"{KAI_PRIVACY_SHIELD}" + (f"\n{vip_ctx}" if vip_ctx else "")
     )
     prompt = (
-        f"URL: {web_info.get('url')}\n"
+        f"URL: {url}\n"
         f"Site: {domain} | Title: {title}\n"
         + (f"Student note: {user_note}\n" if user_note else "")
         + f"Extracted Page Content:\n{body[:8200]}"
     )
-    res = await ask_ai(prompt, system, max_tokens=780, temperature=0.32)
+    res = await ask_ai(prompt, system, max_tokens=780, temperature=0.35)
     if res:
-        return scrub_leaks(res)
-    return f"Page read ({title}), lekin AI keys respond nahi kar rahi. `/owner` me Live AI Status check karo."
+        clean = scrub_leaks(res).strip()
+        if clean.upper().startswith("[NON_STUDY]"):
+            return False, clean[11:].strip()
+        if clean.upper().startswith("[STUDY]"):
+            return True, clean[7:].strip()
+        return True, clean
+    return False, f"Page load ho gaya ({title}), par abhi response slow chal raha hai — question ka text bhej de, seedha solve kar dunga."
 
 
 async def solve_pdf_doubt(
@@ -374,7 +497,7 @@ async def solve_pdf_doubt(
                 return scrub_leaks(res2)
     except Exception:
         pass
-    return "PDF analyze karne ke liye valid GEMINI_API_KEY (ya readable text PDF) chahiye."
+    return "Ye PDF abhi read nahi ho payi (scanned image PDF lag rahi hai) — jis question me doubt hai uska screenshot bhej de."
 
 
 async def kai_natural_chat(
@@ -462,7 +585,7 @@ async def reply_to_sticker_with_vision(
         "CRITICAL PERSONALITY RULES FOR STICKER/GIF REPLIES:\n"
         "- Look closely at what is ACTUALLY shown in the sticker/GIF (expression, character, text written on it, mood, meme).\n"
         "- Respond naturally in 1-2 short, crisp lines in English/Hinglish as KAI (a sharp, grounded NEET/JEE topper senior with Jinpachi Ego clarity + Ayanokoji composure).\n"
-        "- You are NOT a casual fun-chatting/flirty bot. Do NOT use cringe lines ('cute sticker', 'haha funny sticker', excessive emojis) and do NOT spam or preach like a robot.\n"
+        "- Be smart, cool, witty, and natural like a real senior friend — mostly composed/sharp, and occasionally lightly playful or subtly cute when the sticker calls for it. No cringe spam or robotic preaching.\n"
         "- Acknowledge the exact vibe/expression of the sticker naturally like a real senior friend, and if it fits, drop a subtle, grounded nudge back to focus/study or ask what doubt/topic they're working on.\n"
         "- Never mention 'I can see your sticker' or 'as an AI'. Keep it under 28 words.\n\n"
         f"{KAI_WORLD_LORE}\n{get_daily_routine_status()}\n{KAI_PRIVACY_SHIELD}"
@@ -489,6 +612,18 @@ async def reply_to_sticker_with_vision(
         )
         if res and len(res.strip()) >= 8 and not res.strip().endswith(","):
             return scrub_leaks(res)
+
+    if sticker_bytes and config.GROQ_API_KEYS:
+        res_g = await _call_groq_vision(
+            prompt,
+            system,
+            sticker_bytes,
+            inline_mime=mime or "image/webp",
+            max_tokens=160,
+            temperature=0.65,
+        )
+        if res_g and len(res_g.strip()) >= 8 and not res_g.strip().endswith(","):
+            return scrub_leaks(res_g)
 
     # Text fallback via AI router if vision unavailable
     res = await ask_ai(prompt, system, max_tokens=100, temperature=0.65)
