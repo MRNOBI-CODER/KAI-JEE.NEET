@@ -110,17 +110,25 @@ async def _check_access(update: Update, context: ContextTypes.DEFAULT_TYPE, enfo
                 label = str(target) if isinstance(target, str) else "Official Channel"
                 missing.append((label, join_url))
         if missing:
-            rows = [
-                [styled_btn(sc(f"Join {label}"), url=join_url, style="primary")]
-                for label, join_url in missing
-            ]
-            rows.append([styled_btn(sc("Verify Membership"), callback_data="act:verify_fsub", style="success")])
+            if len(missing) == 1:
+                join_btns = [[styled_btn(sc("Join Channel"), url=missing[0][1], style="primary")]]
+            elif len(missing) == 2:
+                join_btns = [[
+                    styled_btn(sc("Join Channel 1"), url=missing[0][1], style="primary"),
+                    styled_btn(sc("Join Channel 2"), url=missing[1][1], style="primary"),
+                ]]
+            else:
+                join_btns = [
+                    [styled_btn(sc(f"Join Channel {idx}"), url=j_url, style="primary")]
+                    for idx, (_, j_url) in enumerate(missing, 1)
+                ]
+            rows = join_btns + [[styled_btn(sc("Verify Membership"), callback_data="act:verify_fsub", style="success")]]
             kb = InlineKeyboardMarkup(rows)
-            plural = "channels" if len(missing) > 1 else "channel"
+            plural = "Channels" if len(missing) > 1 else "Channel"
             if msg:
                 await msg.reply_text(
-                    f"<b>{sc('ACCESS REQUIRED')}</b>\n\n"
-                    f"Join our official {plural} below to unlock KAI quiz engines, daily standings, and diagnostic reports.",
+                    f"<b>{sc('Access Required')}</b>\n\n"
+                    f"{sc(f'Join Our Official {plural} Below To Unlock KAI Quiz Engines, Daily Standings & Diagnostic Reports.')}",
                     parse_mode=ParseMode.HTML,
                     reply_markup=kb,
                 )
@@ -1282,11 +1290,19 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
                     label = str(target) if isinstance(target, str) else "Official Channel"
                     missing.append((label, join_url))
             if missing:
-                rows = [
-                    [styled_btn(sc(f"Join {label}"), url=join_url, style="primary")]
-                    for label, join_url in missing
-                ]
-                rows.append([styled_btn(sc("Verify Membership"), callback_data="act:verify_fsub", style="success")])
+                if len(missing) == 1:
+                    join_btns = [[styled_btn(sc("Join Channel"), url=missing[0][1], style="primary")]]
+                elif len(missing) == 2:
+                    join_btns = [[
+                        styled_btn(sc("Join Channel 1"), url=missing[0][1], style="primary"),
+                        styled_btn(sc("Join Channel 2"), url=missing[1][1], style="primary"),
+                    ]]
+                else:
+                    join_btns = [
+                        [styled_btn(sc(f"Join Channel {idx}"), url=j_url, style="primary")]
+                        for idx, (_, j_url) in enumerate(missing, 1)
+                    ]
+                rows = join_btns + [[styled_btn(sc("Verify Membership"), callback_data="act:verify_fsub", style="success")]]
                 try:
                     await query.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(rows))
                 except TelegramError:
