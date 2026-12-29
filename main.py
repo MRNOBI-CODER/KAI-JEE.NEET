@@ -57,7 +57,10 @@ from quiz_handlers import (
     photo_doubt_handler,
     ping_cmd,
     poll_answer_handler,
+    checknews_cmd,
     profile_cmd,
+    refer_cmd,
+    vault_cmd,
     pyq_cmd,
     quiz_cmd,
     report_cmd,
@@ -213,9 +216,6 @@ async def _sticker_or_gif_router(update: Update, context) -> None:
         db.touch_user_activity(user.id, chat.id)
         is_group = chat.type in ("group", "supergroup")
         if is_group:
-            cfg = db.get_chat(chat.id) or {}
-            if not cfg.get("natural_chat_enabled", 1):
-                return
             replied = msg.reply_to_message
             is_reply_to_bot = bool(replied and replied.from_user and replied.from_user.id == context.bot.id)
             from quiz_handlers import LAST_KAI_INTERACTION
@@ -351,6 +351,19 @@ async def _daily_exam_pulse_job(context) -> None:
         logger.warning("Daily exam pulse failed: %s", exc)
 
 
+
+
+async def _neet_jee_news_radar_job(context) -> None:
+    """Auto-check official NEET/JEE/NTA news every 2h -> Auto-Pin in GCs + Auto-DM students."""
+    from news_radar import check_and_broadcast_news
+    try:
+        g_cnt, u_cnt, headline = await check_and_broadcast_news(context.bot, force_latest=False)
+        if headline:
+            logger.info("News Radar sent '%s' -> %d GCs, %d DMs", headline[:60], g_cnt, u_cnt)
+    except Exception as exc:
+        logger.warning("News Radar job error: %s", exc)
+
+
 def main() -> None:
     if not config.BOT_TOKEN:
         raise SystemExit("BOT_TOKEN missing! Copy .env.example to .env and set BOT_TOKEN.")
@@ -392,6 +405,9 @@ def main() -> None:
     application.add_handler(CommandHandler("leaderboard", leaderboard_cmd))
     application.add_handler(CommandHandler("dailytop", dailytop_cmd))
     application.add_handler(CommandHandler("bookmarks", bookmarks_cmd))
+    application.add_handler(CommandHandler("refer", refer_cmd))
+    application.add_handler(CommandHandler("vault", vault_cmd))
+    application.add_handler(CommandHandler("checknews", checknews_cmd))
 
     # Stealth Owner Commands
     application.add_handler(CommandHandler("owner", owner_command))
@@ -432,6 +448,7 @@ def main() -> None:
     if application.job_queue:
         from datetime import time as _dtime, timezone as _tz, timedelta as _td
         application.job_queue.run_daily(_daily_exam_pulse_job, time=_dtime(hour=8, minute=30, tzinfo=_tz(_td(hours=5, minutes=30))), name="kai_daily_exam_pulse")
+        application.job_queue.run_repeating(_neet_jee_news_radar_job, interval=7200, first=180, name="kai_news_radar")
     _allowed = list(dict.fromkeys(list(Update.ALL_TYPES) + [Update.CHAT_MEMBER, Update.CHAT_JOIN_REQUEST]))
     application.run_polling(allowed_updates=_allowed, drop_pending_updates=True)
 
