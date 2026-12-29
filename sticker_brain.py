@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import random
 import re
 import shutil
 import subprocess
@@ -10,7 +11,6 @@ import tempfile
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any
 
 import config
 from database import db
@@ -28,25 +28,24 @@ _UNSAFE_RE = re.compile(
 )
 
 KAI_STICKER_CURATION_PROMPT = (
-    "You are curating stickers for KAI — a sharp, composed Indian NEET/JEE topper senior on Telegram "
-    "(Jinpachi Ego + Kiyotaka Ayanokoji vibe: mostly serious, focused, intelligent, with a slight dry/playful edge).\n"
+    "You are curating stickers for KAI — a smart, cool, composed Indian NEET/JEE topper senior on Telegram "
+    "(Jinpachi Ego + Kiyotaka Ayanokoji vibe: sharp, confident, cool, dry-humored, and occasionally subtly cute/wholesome with cats or chill nods).\n"
     "Inspect this Telegram sticker carefully:\n"
-    "1) If it has ANY vulgar/18+/NSFW content, abusive slang/gaali, romantic/flirty/kissing cringe, promotional/channel ad text, "
-    "random spam watermark, or low-effort/ugly junk -> reply ONLY: UNSAFE\n"
-    "2) Otherwise decide if it genuinely fits KAI's personality (calm smirk, sharp stare, 'focus/lock in', coffee/study grind, "
-    "black cat/Kuro vibe, subtle nod/respect, deadpan 'seriously?' expression, smart playful tease) -> start with '[SAVE] '.\n"
-    "If it is childish, overly goofy, hyper-cute/cringe, random unrelated meme, or doesn't fit a sharp topper senior -> start with '[SKIP] '.\n"
-    "After '[SAVE] ' or '[SKIP] ', write ONE short sentence (max 18 words) describing the expression and exact moment KAI would use it.\n"
-    "Example: '[SAVE] Calm anime guy raising an eyebrow with a subtle smirk — use when a student makes a weak excuse.'"
+    "1) If it has ANY vulgar/18+/NSFW content, abusive slang/gaali, cheap romantic/kissing cringe, promotional/channel ad text, "
+    "spam watermark, or ugly junk -> reply ONLY: UNSAFE\n"
+    "2) Otherwise if it fits KAI's smart, cool, witty, serious, OR occasionally cute/wholesome vibe (calm smirk, sharp stare, "
+    "cool anime/cat/Kuro reaction, coffee/study grind, nod/respect, deadpan 'seriously?', subtle playful tease, cute chill reaction) -> start with '[SAVE] '.\n"
+    "Only start with '[SKIP] ' if it is total spam, unreadable junk, or completely off-vibe.\n"
+    "After '[SAVE] ' or '[SKIP] ', write ONE short sentence (max 18 words) describing the expression and exact moment KAI would use it."
 )
 
 KAI_STICKER_PICK_PROMPT = (
-    "You are KAI (sharp, composed NEET/JEE topper senior — serious with a slight dry/playful edge). "
-    "Decide if ONE sticker from your saved bank genuinely elevates this exact moment.\n"
+    "You are KAI (smart, cool, composed NEET/JEE topper senior — sharp and cool, with occasional playful or subtly cute reactions). "
+    "Pick ONE sticker from your saved bank when it adds real human personality to this moment.\n"
     "Rules:\n"
-    "- NEVER force a sticker. For normal doubts, formulas, explanations, or serious academic replies -> ALWAYS reply: NONE\n"
-    "- Pick a sticker ONLY when the moment has a strong vibe (sharp roast on an excuse, impressive +4 streak/respect, "
-    "dry humor, late-night grind solidarity, or subtle playful banter).\n"
+    "- For long academic formula/derivation explanations -> reply: NONE\n"
+    "- For banter, greetings, roasts, excuses, non-study distractions, wins, streaks, sticker replies, or chill vibes -> "
+    "PICK the best matching sticker number naturally (don't be overly shy — use your cool/witty/occasionally cute stickers!).\n"
     "- Reply with ONLY the single number (e.g. '2') or 'NONE'."
 )
 
@@ -60,6 +59,14 @@ def is_unsafe_sticker(desc: str, emoji: str = "", set_name: str = "") -> bool:
     if (emoji or "").strip() in {"🍑", "🍆", "💦", "🔞", "💋", "😘", "🥵"}:
         return True
     return False
+
+
+def extract_sticker_pack_name(text: str) -> str | None:
+    """Extract Telegram sticker pack short name from a direct t.me/addstickers/<name> URL."""
+    if not text:
+        return None
+    m = re.search(r"(?:https?://)?(?:t\.me|telegram\.me|telegram\.dog)/addstickers/([A-Za-z0-9_]+)", text, re.IGNORECASE)
+    return m.group(1).strip() if m else None
 
 
 def _webm_to_grid_jpeg(webm_bytes: bytes) -> bytes | None:
@@ -90,7 +97,7 @@ def _webm_to_grid_jpeg(webm_bytes: bytes) -> bytes | None:
 
 
 async def fetch_sticker_media_bytes(bot, sticker_obj) -> tuple[bytes | None, str]:
-    """Download sticker visual frame (static webp, webm 2x2 grid, or thumbnail) for 1-call Gemini Vision."""
+    """Download sticker visual frame (static webp, webm 2x2 grid, or thumbnail) for 1-call Vision."""
     try:
         is_video = bool(getattr(sticker_obj, "is_video", False))
         is_animated = bool(getattr(sticker_obj, "is_animated", False))
@@ -115,7 +122,7 @@ async def fetch_sticker_media_bytes(bot, sticker_obj) -> tuple[bytes | None, str
 
 async def describe_and_filter_sticker(bot, sticker_obj, *, force_save: bool = False) -> tuple[bool, str]:
     """
-    Use Gemini Vision to inspect a sticker and decide if it fits KAI's serious + slightly playful personality.
+    Use Vision to inspect a sticker and decide if it fits KAI's smart, cool & occasionally cute personality.
     Returns (should_save, clean_description).
     """
     from ai_engine import _call_gemini
@@ -150,8 +157,8 @@ async def describe_and_filter_sticker(bot, sticker_obj, *, force_save: bool = Fa
         except Exception as exc:
             logger.debug("Vision sticker filter failed: %s", exc)
 
-    # Without vision: only allow when Owner explicitly forced single-sticker add
-    fallback_desc = f"Sticker ({emoji or '✨'}) from {set_name or 'manual'}"
+    # Without vision (or when Gemini is rate-limited): still allow Owner-imported packs & manual adds
+    fallback_desc = f"Expressive {emoji or 'cool'} reaction sticker from {set_name or 'curated pack'}"
     return (True, fallback_desc) if force_save else (False, fallback_desc)
 
 
@@ -185,14 +192,17 @@ async def learn_single_sticker(
     return True, desc
 
 
-async def import_sticker_pack(bot, pack_name_or_url: str, max_stickers: int = 25) -> tuple[int, int, int]:
+async def import_sticker_pack(bot, pack_name_or_url: str, max_stickers: int = 30) -> tuple[int, int, int]:
     """
-    Import a Telegram sticker pack using Gemini Vision curation.
+    Import a Telegram sticker pack from a direct link or pack name.
+    Uses Vision when available and cleanly falls back to emoji/pack metadata for Owner-chosen packs
+    (always rejecting unsafe/vulgar stickers).
     Returns (saved_count, scanned_count, skipped_count).
     """
-    pack = (pack_name_or_url or "").strip()
+    pack = extract_sticker_pack_name(pack_name_or_url) or (pack_name_or_url or "").strip()
     if "addstickers/" in pack:
         pack = pack.split("addstickers/", 1)[1].split("?", 1)[0].strip("/")
+    pack = pack.strip().lstrip("@")
     if not pack:
         raise ValueError("Invalid sticker pack name or link.")
 
@@ -201,7 +211,8 @@ async def import_sticker_pack(bot, pack_name_or_url: str, max_stickers: int = 25
     saved = 0
     skipped = 0
     for st in stickers:
-        ok, _ = await learn_single_sticker(bot, st, source="pack", force_save=False)
+        # Owner explicitly chose this pack, so force_save=True keeps clean stickers even if Vision is offline
+        ok, _ = await learn_single_sticker(bot, st, source="pack", force_save=True)
         if ok:
             saved += 1
         else:
@@ -214,14 +225,15 @@ async def pick_smart_sticker(
     user_message: str,
     kai_reply: str,
     *,
-    cooldown_sec: int = 180,
+    cooldown_sec: int = 45,
+    prefer_send: bool = False,
 ) -> str | None:
     """
-    Pick ONE high-taste sticker from KAI's saved Sticker Bank ONLY when it genuinely fits the moment.
-    Returns file_id or None (never forces or spams stickers).
+    Pick ONE high-taste sticker from KAI's saved Sticker Bank when it naturally fits the moment.
+    Returns file_id or None.
     """
     now = time.monotonic()
-    if now - _SMART_STICKER_COOLDOWN.get(chat_id, 0.0) < cooldown_sec:
+    if not prefer_send and (now - _SMART_STICKER_COOLDOWN.get(chat_id, 0.0) < cooldown_sec):
         return None
 
     bank = [
@@ -231,13 +243,13 @@ async def pick_smart_sticker(
     if not bank:
         return None
 
-    # Never send a sticker on long doubt solutions / formulas
-    if len(kai_reply or "") > 260:
+    # Never send a sticker on long doubt solutions / formulas unless explicitly replying to a sticker
+    if not prefer_send and len(kai_reply or "") > 320:
         return None
 
     recent = _RECENT_SMART_STICKERS.setdefault(chat_id, deque(maxlen=8))
     candidates = [item for item in bank if item["file_id"] not in recent] or bank
-    sample = candidates[:20]
+    sample = candidates[:24]
 
     numbered = "\n".join(
         f"{idx}. [{s.get('emoji') or '•'}] {s.get('description') or s.get('set_name', 'sticker')}"
@@ -249,17 +261,26 @@ async def pick_smart_sticker(
         f"User said: {(user_message or '')[:220]}\n"
         f"KAI replied: {(kai_reply or '')[:260]}\n\n"
         f"Saved KAI Stickers:\n{numbered}\n\n"
-        "Reply with ONLY the number (1..N) if a sticker genuinely fits, or 'NONE'."
+        + (
+            "The user sent a sticker or playful vibe — pick the single best matching sticker number (1..N)."
+            if prefer_send
+            else "Reply with ONLY the number (1..N) if a sticker fits naturally, or 'NONE'."
+        )
     )
-    choice = await ask_ai(prompt, KAI_STICKER_PICK_PROMPT, max_tokens=10, temperature=0.2)
-    if not choice:
-        return None
-    m = re.search(r"\b(\d+)\b", choice.strip())
-    if not m or "NONE" in choice.upper():
-        return None
-    idx = int(m.group(1))
-    if 1 <= idx <= len(sample):
-        fid = sample[idx - 1]["file_id"]
+    choice = await ask_ai(prompt, KAI_STICKER_PICK_PROMPT, max_tokens=12, temperature=0.35)
+    if choice:
+        m = re.search(r"\b(\d+)\b", choice.strip())
+        if m and "NONE" not in choice.upper():
+            idx = int(m.group(1))
+            if 1 <= idx <= len(sample):
+                fid = sample[idx - 1]["file_id"]
+                recent.append(fid)
+                _SMART_STICKER_COOLDOWN[chat_id] = now
+                return fid
+
+    if prefer_send and sample:
+        picked = random.choice(sample)
+        fid = picked["file_id"]
         recent.append(fid)
         _SMART_STICKER_COOLDOWN[chat_id] = now
         return fid
