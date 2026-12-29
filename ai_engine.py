@@ -72,21 +72,26 @@ async def _call_gemini(
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
     }
-    timeout = 55 if (inline_mime and inline_mime.startswith("video/")) else 30
+    timeout = 50 if (inline_mime and inline_mime.startswith("video/")) else 14
     async with httpx.AsyncClient(timeout=timeout) as client:
         for key in keys:
-            url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{config.GEMINI_MODEL}:generateContent?key={key}"
-            )
-            try:
-                resp = await client.post(url, json=payload)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                logger.warning("Gemini key failed (%s): %s", resp.status_code, resp.text[:160])
-            except Exception as exc:
-                logger.warning("Gemini call error: %s", exc)
+            models_to_try = [config.GEMINI_MODEL]
+            for fb in ("gemini-3.5-flash-lite", "gemini-2.5-flash"):
+                if fb not in models_to_try:
+                    models_to_try.append(fb)
+            for mdl in models_to_try:
+                url = (
+                    f"https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{mdl}:generateContent?key={key}"
+                )
+                try:
+                    resp = await client.post(url, json=payload)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    logger.warning("Gemini %s failed (%s): %s", mdl, resp.status_code, resp.text[:140])
+                except Exception as exc:
+                    logger.warning("Gemini %s call error: %s", mdl, exc)
     return None
 
 
@@ -316,7 +321,13 @@ async def kai_natural_chat(
     reply = await ask_ai(prompt, system, max_tokens=380, temperature=0.68)
     if reply:
         return reply
-    return "Seedha bol — koi doubt hai toh `/ask` ya photo bhej, warna `/quiz` maar ke apna level test kar."
+    fallbacks = [
+        "Haan bol bhai, kya scene hai? Koi doubt atka hai ya ek quick quiz lagayega?",
+        "Sun raha hoon — seedha question bhej de ya bol kis chapter pe atak raha hai.",
+        "Koi tension nahi, bata aaj NEET/JEE ka kaunsa topic niptana hai?",
+        "Bolo — doubt hai toh photo/text daal, warna chal 5 PYQ maar ke dekh lete hain.",
+    ]
+    return random.choice(fallbacks)
 
 
 async def generate_dynamic_poll_reaction(
