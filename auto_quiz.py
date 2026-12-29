@@ -14,10 +14,58 @@ from telegram.error import Forbidden, TelegramError
 import config
 from database import db
 from question_engine import engine
-from ai_engine import generate_daily_skip_nudge
+from collections import deque
+import random
+from ai_engine import generate_ai_questions, generate_daily_skip_nudge
 from ui_helpers import esc, sc, truncate_poll_text
 
 logger = logging.getLogger(__name__)
+
+
+
+_RECENT_CHAT_QIDS: dict[int, deque[str]] = {}
+
+_HIGH_YIELD_TOPICS: dict[str, list[str]] = {
+    "Biology": [
+        "Cell: The Unit of Life", "Cell Cycle and Cell Division", "Molecular Basis of Inheritance",
+        "Principles of Inheritance and Variation", "Biotechnology: Principles and Processes",
+        "Human Reproduction", "Photosynthesis in Higher Plants", "Plant Growth and Development",
+        "Neural Control and Coordination", "Chemical Coordination and Integration",
+        "Human Health and Disease", "Biological Classification", "Animal Kingdom", "Body Fluids and Circulation",
+    ],
+    "Chemistry": [
+        "Chemical Bonding and Molecular Structure", "Coordination Compounds", "Aldehydes, Ketones and Carboxylic Acids",
+        "Organic Chemistry: General Principles (GOC)", "Electrochemistry", "Chemical Kinetics",
+        "Thermodynamics", "Equilibrium", "Solutions", "d and f Block Elements", "Biomolecules", "Haloalkanes and Haloarenes",
+    ],
+    "Physics": [
+        "Electrostatics", "Current Electricity", "Moving Charges and Magnetism", "Ray Optics and Optical Instruments",
+        "Modern Physics & Dual Nature", "Semiconductor Electronics", "Rotational Motion", "Laws of Motion",
+        "Work, Energy and Power", "Gravitation", "Thermodynamics & KTG", "Alternating Current",
+    ],
+    "Mathematics": [
+        "Definite & Indefinite Integration", "Differential Equations", "Vectors and 3D Geometry",
+        "Matrices and Determinants", "Probability", "Conic Sections", "Limits, Continuity and Differentiability",
+        "Sequence and Series", "Complex Numbers", "Permutations and Combinations", "Binomial Theorem",
+    ],
+}
+
+
+async def _replenish_fresh_questions(stream: str, subject: str, chapter: str | None = None, count: int = 4) -> list[dict[str, Any]]:
+    """Auto-generate fresh PW/Allen/NTA-level questions and save them permanently into KAI's bank."""
+    subj = subject if subject and subject.upper() != "ALL" else None
+    if not subj:
+        allowed = config.EXAM_STREAMS.get(stream.upper(), config.EXAM_STREAMS["BOTH"])
+        subj = random.choice(allowed)
+    topic = chapter if (chapter and chapter.lower() != "all") else random.choice(_HIGH_YIELD_TOPICS.get(subj, ["High Yield NCERT"]))
+    exam = "JEE" if subj == "Mathematics" else ("NEET" if subj == "Biology" else (stream if stream in ("NEET", "JEE") else "NEET/JEE"))
+    existing_qs = [q["question"] for q in engine.sample(count=6, stream=stream, subject=subj, chapter=chapter)]
+    fresh = await generate_ai_questions(topic=topic, subject=subj, exam=exam, count=count, avoid_questions=existing_qs)
+    if fresh:
+        db.add_custom_questions(fresh, added_by=0)
+        engine.reload()
+        logger.info("Auto-replenished %d fresh %s (%s) PW/Allen/NTA questions.", len(fresh), subj, topic)
+    return fresh
 
 
 async def send_quiz_poll_to_chat(
@@ -30,14 +78,25 @@ async def send_quiz_poll_to_chat(
     pyq_only: bool = False,
     series_tag: str = "",
 ) -> dict[str, Any] | None:
-    """Send a native Telegram Quiz Poll with [1/25] counter, track tagging & message_id persistence."""
-    samples = engine.sample(count=1, stream=stream, subject=subject, chapter=chapter, pyq_only=pyq_only)
+    """Send a native Telegram Quiz Poll with anti-repeat, auto PW/Allen/NTA question replenishment & timer support."""
+    recent = _RECENT_CHAT_QIDS.setdefault(chat_id, deque(maxlen=40))
+    exclude = set(recent)
+
+    samples = engine.sample(count=1, stream=stream, subject=subject, chapter=chapter, pyq_only=pyq_only, exclude_ids=exclude)
     if not samples:
-        samples = engine.sample(count=1, stream="BOTH", subject="ALL")
+        # Auto-generate fresh latest PW/Allen/NTA questions on the spot so chapters NEVER run dry!
+        fresh = await _replenish_fresh_questions(stream=stream, subject=subject, chapter=chapter, count=4)
+        if fresh:
+            samples = [fresh[0]]
+    if not samples:
+        samples = engine.sample(count=1, stream=stream, subject=subject, chapter=chapter, pyq_only=pyq_only)
+    if not samples:
+        samples = engine.sample(count=1, stream="BOTH", subject="ALL", exclude_ids=exclude) or engine.sample(count=1, stream="BOTH", subject="ALL")
     if not samples:
         return None
 
     q = samples[0]
+    recent.append(q["id"])
     exam_track = stream.upper() if stream.upper() in ("NEET", "JEE") else (
         "JEE" if q["subject"] == "Mathematics" else ("NEET" if q["subject"] == "Biology" else "NEET")
     )
@@ -148,12 +207,32 @@ class AutoQuizScheduler:
                 replace_existing=True,
                 max_instances=1,
             )
+            # Auto-Fresh Question Dropper: adds 4 latest PW/Allen/NTA-level MCQs every 6 hours automatically
+            self.scheduler.add_job(
+                self._auto_refresh_question_bank_job,
+                trigger="interval",
+                hours=6,
+                id="kai_auto_fresh_bank",
+                replace_existing=True,
+                max_instances=1,
+            )
             self.scheduler.start()
-            logger.info("KAI AutoQuizScheduler started.")
+            logger.info("KAI AutoQuizScheduler started (with 6h Auto-Fresh Question Engine).")
 
     def stop(self) -> None:
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
+
+    async def _auto_refresh_question_bank_job(self) -> None:
+        """Silently expand KAI's permanent bank with latest PW/Allen/NTA-pattern questions every 6 hours."""
+        if db.is_maintenance():
+            return
+        try:
+            subj = random.choice(["Biology", "Chemistry", "Physics", "Mathematics"])
+            stream = "JEE" if subj == "Mathematics" else ("NEET" if subj == "Biology" else "BOTH")
+            await _replenish_fresh_questions(stream=stream, subject=subj, chapter=None, count=4)
+        except Exception as exc:
+            logger.debug("Auto fresh bank job skipped: %s", exc)
 
     async def _nightly_leaderboard_job(self) -> None:
         if db.is_maintenance():
