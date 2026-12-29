@@ -96,19 +96,24 @@ async def _post_init(application: Application) -> None:
     application.bot_data["auto_scheduler"] = scheduler
     counts = engine.get_counts()
     public_cmds = [
-        BotCommand("start", "Home & NEET/JEE track select"),
-        BotCommand("quiz", "Quiz poll (or /quiz Chapter Name)"),
+        BotCommand("start", "Home & NEET/JEE study hub"),
+        BotCommand("quiz", "Instant quiz poll (or /quiz Chapter)"),
         BotCommand("neet", "NEET quiz poll"),
         BotCommand("jee", "JEE quiz poll"),
         BotCommand("pyq", "Real NTA PYQ poll"),
         BotCommand("mock", "Timed NTA mock test (+4/-1)"),
-        BotCommand("ask", "Doubt solver (text/photo/voice/video)"),
+        BotCommand("ask", "AI doubt solver (text/photo/PDF/voice)"),
+        BotCommand("formula", "Chapter formula & NCERT trap sheet"),
+        BotCommand("revision", "5-min rapid revision sniper"),
+        BotCommand("timetable", "Personalized NEET/JEE timetable"),
+        BotCommand("exams", "Live NEET & JEE countdown radar"),
         BotCommand("leaderboard", "Group NEET & JEE leaderboard"),
         BotCommand("dailytop", "Daily universal Top 50"),
         BotCommand("profile", "Your rank, streak & weak chapters"),
+        BotCommand("refer", "Invite friends & unlock squad badges"),
         BotCommand("report", "Download PDF performance report"),
         BotCommand("settings", "Group admin quiz & timer panel"),
-        BotCommand("help", "All commands & guide"),
+        BotCommand("help", "Interactive command directory"),
     ]
     try:
         await application.bot.set_my_commands(public_cmds)
