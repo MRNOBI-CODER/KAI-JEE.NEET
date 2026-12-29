@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import datetime
 from typing import Any
 
 from telegram import InlineKeyboardMarkup, Poll, Update, WebAppInfo
-from telegram.constants import ChatMemberStatus, ChatType, ParseMode
+from telegram.constants import ChatAction, ChatMemberStatus, ChatType, ParseMode
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
@@ -375,21 +376,44 @@ async def _dispatch_track_poll(update: Update, context: ContextTypes.DEFAULT_TYP
         db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
         db.wake_sleeping_chat(chat.id)
 
-    subject = normalize_subject(context.args[0], fallback="ALL") if context.args else "ALL"
+    raw_args = " ".join(context.args).strip() if context.args else ""
+    if raw_args.lower() in ("help", "usage"):
+        await update.effective_message.reply_text(
+            "📚 <b>Usage:</b> <code>/quiz Chapter Name</code>\n<b>Example:</b> <code>/quiz Cell The Unit of Life</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    subj_try = normalize_subject(context.args[0], fallback="ALL") if context.args else "ALL"
+    chapter_query = raw_args if (raw_args and subj_try == "ALL") else None
+    subject = subj_try
     stream = forced_track or user_row.get("stream", "BOTH")
     series = ""
+    chat_timer = 0
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
         cfg = db.get_chat(chat.id) or {}
         series = f"{int(cfg.get('session_current') or 0) + 1}/{int(cfg.get('session_target') or 25)}"
+        chat_timer = int(cfg.get("poll_timer") or 0)
 
     sent = await send_quiz_poll_to_chat(
         bot=context.bot,
         chat_id=chat.id,
         stream=stream,
         subject=subject,
+        chapter=chapter_query,
         pyq_only=pyq_only,
         series_tag=series,
+        poll_timer=chat_timer,
     )
+    if not sent and chapter_query:
+        ai_qs = await generate_ai_questions(stream=stream, subject=subject if subject != "ALL" else "Biology", chapter=chapter_query, count=1)
+        if ai_qs:
+            q0 = ai_qs[0]
+            engine.import_payload(__import__("json").dumps(ai_qs), filename=f"ai_{chapter_query[:12]}.json", added_by=user.id)
+            sent = await send_quiz_poll_to_chat(
+                bot=context.bot, chat_id=chat.id, stream=stream,
+                subject=q0.get("subject", "Biology"), chapter=chapter_query,
+                series_tag=series, poll_timer=chat_timer,
+            )
     if sent and chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
         db.mark_chat_poll_sent(chat.id)
     elif not sent:
@@ -616,7 +640,7 @@ async def autoquiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await update.effective_message.reply_text(
         _gc_setup_text(cfg), parse_mode=ParseMode.HTML, reply_markup=_gc_setup_keyboard(cfg)
     )
-    sent = await send_quiz_poll_to_chat(context.bot, chat.id, stream=cfg["stream"], subject=cfg["subject"], series_tag=f"1/{cfg['session_target']}")
+    sent = await send_quiz_poll_to_chat(context.bot, chat.id, stream=cfg["stream"], subject=cfg["subject"], series_tag=f"1/{cfg['session_target']}", poll_timer=int(cfg.get("poll_timer") or 0))
     if sent:
         db.mark_chat_poll_sent(chat.id)
 
@@ -1046,7 +1070,7 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
                 cfg = db.configure_auto_quiz(chat.id, subject=nxt)
         elif parts[1] == "testpoll":
             await query.answer("Dispatching test poll...")
-            sent = await send_quiz_poll_to_chat(context.bot, chat.id, stream=cfg["stream"], subject=cfg["subject"], series_tag=f"1/{cfg['session_target']}")
+            sent = await send_quiz_poll_to_chat(context.bot, chat.id, stream=cfg["stream"], subject=cfg["subject"], series_tag=f"1/{cfg['session_target']}", poll_timer=int(cfg.get("poll_timer") or 0))
             if sent:
                 db.mark_chat_poll_sent(chat.id)
             return
@@ -1347,6 +1371,7 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
                 subject=subj,
                 pyq_only=is_pyq,
                 series_tag=f"{i+1}/{cnt}" if cnt > 1 else "",
+                poll_timer=int((db.get_chat(chat.id) or {}).get("poll_timer") or 0) if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 0,
             )
         return
     if intent == "autoquiz_on" and chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
@@ -1409,7 +1434,7 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
     # Private DM or triggered GC conversation with KAI
     db.upsert_user(user.id, user.username or "", user.full_name)
     mem = db.get_student_memory_context(user.id)
-    raw_ans = await kai_natural_chat(text, mem)
+    raw_ans = await kai_natural_chat(text, mem, user_id=user.id, is_group=(chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)))
     clean_ans, mood = extract_mood_tag(raw_ans)
     db.append_student_chat(user.id, "user", text)
     db.append_student_chat(user.id, "kai", clean_ans)
