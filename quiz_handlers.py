@@ -171,7 +171,7 @@ def _home_text(user_row: dict[str, Any]) -> str:
         f"──────────────────────\n"
         f"<b>{sc('Question Bank')}:</b> <code>{qc['Total']} MCQs</code> + Auto-Fresh\n"
         f"Bio <code>{qc['Biology']}</code> · Chem <code>{qc['Chemistry']}</code> · Phy <code>{qc['Physics']}</code> · Maths <code>{qc['Mathematics']}</code>\n\n"
-        f"<i>Send any doubt, photo, link, PDF, or voice note — or launch a test below.</i>"
+        f"<i>Send any doubt, photo, PDF, or link — or use /refer to challenge friends.</i>"
     )
 
 
@@ -476,26 +476,72 @@ async def ping_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await msg.edit_text(text, parse_mode=ParseMode.HTML)
 
 
-async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    text = (
-        f"<b>{sc('KAI • Command Directory')}</b>\n"
-        f"──────────────────────\n\n"
-        f"<b>{sc('Quiz & Mock Engines')}</b>\n"
-        "• <code>/neet</code> · <code>/jee</code> · <code>/quiz</code> · <code>/pyq</code>\n"
-        "• <code>/mock [subject] [count]</code> — Timed NTA (+4/-1)\n"
-        "• <code>/chapter</code> · <code>/report</code> · <code>/bookmarks</code>\n\n"
-        f"<b>{sc('AI Mentor & Multimodal')}</b>\n"
-        "• <code>/ask &lt;doubt&gt;</code> — Concept + exam trick\n"
-        "• <code>/formula &lt;topic&gt;</code> · <code>/revision</code> · <code>/timetable [hrs]</code>\n"
-        "• <code>/exams</code> — Live NEET &amp; JEE Countdown Radar\n"
-        "• <code>/genquiz &lt;subject&gt; &lt;topic&gt;</code> — Fresh PW/Allen polls\n"
-        "• <code>/yt &lt;url&gt;</code> — Smart Lecture Notes + Quiz\n"
-        "• Send any <b>Photo</b>, <b>PDF</b>, <b>Voice</b>, <b>Link</b>, or reply to a poll\n\n"
-        f"<b>{sc('Group & Standings')}</b>\n"
-        "• <code>/settings</code> · <code>/autoquiz</code> · <code>/stopquiz</code>\n"
-        "• <code>/leaderboard</code> · <code>/dailytop</code> · <code>/profile</code> · <code>/refer</code>"
+def _help_panel(tab: str = "quiz") -> tuple[str, InlineKeyboardMarkup]:
+    tabs = {
+        "quiz": (
+            f"<b>{sc('KAI • Command Center')}</b>  ·  <code>{sc('Quiz & Mocks')}</code>\n"
+            f"──────────────────────\n"
+            "• <code>/quiz [chapter]</code> — Instant smart poll\n"
+            "• <code>/neet</code> · <code>/jee</code> — Track-specific polls\n"
+            "• <code>/pyq</code> — Real NTA previous year MCQs\n"
+            "• <code>/mock [subject] [count]</code> — Timed NTA (+4/-1)\n"
+            "• <code>/chapter</code> — Subject &amp; chapter drills\n"
+            "• <code>/genquiz &lt;subject&gt; &lt;topic&gt;</code> — Fresh AI polls\n"
+            "• <code>/report</code> · <code>/bookmarks</code> — PDF report &amp; saved Qs"
+        ),
+        "ai": (
+            f"<b>{sc('KAI • Command Center')}</b>  ·  <code>{sc('AI & Doubts')}</code>\n"
+            f"──────────────────────\n"
+            "• <code>/ask &lt;doubt&gt;</code> — Step-by-step + exam trick\n"
+            "• <code>/yt &lt;url&gt;</code> — Lecture brief + 3-poll quiz\n"
+            "• <b>Photo / Screenshot</b> — Instant question solver\n"
+            "• <b>PDF / Notes (18 MB)</b> — Full chapter &amp; PYQ reader\n"
+            "• <b>Voice / Video / TXT</b> — Direct multimodal doubts\n"
+            "• <b>Reply to any Poll</b> — Ask <i>'samjha de'</i> in GC"
+        ),
+        "tools": (
+            f"<b>{sc('KAI • Command Center')}</b>  ·  <code>{sc('Exam Tools')}</code>\n"
+            f"──────────────────────\n"
+            "• <code>/exams</code> — Live NEET &amp; JEE countdown radar\n"
+            "• <code>/formula &lt;topic&gt;</code> — Formula &amp; NCERT trap sheet\n"
+            "• <code>/revision [chapter]</code> — 5-min weak-topic sniper\n"
+            "• <code>/timetable [hrs] [NEET|JEE]</code> — Daily study plan\n"
+            "• <code>/ping</code> — Live latency &amp; bank status"
+        ),
+        "group": (
+            f"<b>{sc('KAI • Command Center')}</b>  ·  <code>{sc('Group & Rank')}</code>\n"
+            f"──────────────────────\n"
+            "• <code>/settings</code> — Group exam mode, interval &amp; timer\n"
+            "• <code>/autoquiz</code> · <code>/stopquiz</code> — Auto-poll controls\n"
+            "• <code>/leaderboard</code> — Group NTA standings\n"
+            "• <code>/dailytop</code> — Universal Daily Top 50\n"
+            "• <code>/profile</code> — Live PFP card, accuracy &amp; rank\n"
+            "• <code>/refer</code> — Invite friends &amp; unlock squad badges"
+        ),
+    }
+    active = tab if tab in tabs else "quiz"
+    kb = InlineKeyboardMarkup(
+        [
+            [
+                styled_btn(sc("Quiz & Mocks"), callback_data="help:quiz", style="primary" if active == "quiz" else None),
+                styled_btn(sc("AI & Doubts"), callback_data="help:ai", style="primary" if active == "ai" else None),
+            ],
+            [
+                styled_btn(sc("Exam Tools"), callback_data="help:tools", style="primary" if active == "tools" else None),
+                styled_btn(sc("Group & Rank"), callback_data="help:group", style="primary" if active == "group" else None),
+            ],
+            [
+                styled_btn(sc("Invite Squad"), callback_data="act:refer", style="success"),
+                styled_btn(sc("Back to Hub"), callback_data="menu:home"),
+            ],
+        ]
     )
-    await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML)
+    return tabs[active], kb
+
+
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    text, kb = _help_panel("quiz")
+    await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 async def exams_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1768,7 +1814,16 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if data == "act:help":
         await query.answer()
-        await help_cmd(update, context)
+        txt, kb = _help_panel("quiz")
+        await safe_edit_msg(query.message, txt, parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if data.startswith("help:"):
+        await query.answer()
+        tab = data.split(":", 1)[1]
+        txt, kb = _help_panel(tab)
+        await safe_edit_msg(query.message, txt, parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
 
 
 # ---------- Natural Group Chat + Reply-to-Poll Doubt Solver + Smart Sleep Wakeup ----------
