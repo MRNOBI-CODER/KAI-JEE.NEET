@@ -100,22 +100,27 @@ async def _check_access(update: Update, context: ContextTypes.DEFAULT_TYPE, enfo
             await msg.reply_text("System maintenance is currently active. Please try again shortly.")
         return False
 
-    fsub = db.get_force_sub()
+    fsub_channels = db.get_force_sub_list()
     is_private = update.effective_chat and update.effective_chat.type == ChatType.PRIVATE
-    if fsub and not is_privileged and (is_private or enforce_gc):
-        joined = await _is_user_joined_fsub(context.bot, fsub, user.id)
-        if not joined:
-            _, join_url = _normalize_fsub_target(fsub)
-            kb = InlineKeyboardMarkup(
-                [
-                    [styled_btn(sc("Join Official Channel"), url=join_url, style="primary")],
-                    [styled_btn(sc("Verify Membership"), callback_data="act:verify_fsub", style="success")],
-                ]
-            )
+    if fsub_channels and not is_privileged and (is_private or enforce_gc):
+        missing: list[tuple[str, str]] = []
+        for ch in fsub_channels:
+            if not await _is_user_joined_fsub(context.bot, ch, user.id):
+                target, join_url = _normalize_fsub_target(ch)
+                label = str(target) if isinstance(target, str) else "Official Channel"
+                missing.append((label, join_url))
+        if missing:
+            rows = [
+                [styled_btn(sc(f"Join {label}"), url=join_url, style="primary")]
+                for label, join_url in missing
+            ]
+            rows.append([styled_btn(sc("Verify Membership"), callback_data="act:verify_fsub", style="success")])
+            kb = InlineKeyboardMarkup(rows)
+            plural = "channels" if len(missing) > 1 else "channel"
             if msg:
                 await msg.reply_text(
                     f"<b>{sc('ACCESS REQUIRED')}</b>\n\n"
-                    "Join our official channel to unlock KAI quiz engines, daily standings, and diagnostic reports.",
+                    f"Join our official {plural} below to unlock KAI quiz engines, daily standings, and diagnostic reports.",
                     parse_mode=ParseMode.HTML,
                     reply_markup=kb,
                 )
@@ -1267,12 +1272,27 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     if data == "act:verify_fsub":
-        fsub = db.get_force_sub()
+        fsub_channels = db.get_force_sub_list()
         is_priv = db.is_sudo(user.id) or (user.id in config.OWNER_IDS) or (user.id in config.ALIZA_USER_IDS)
-        if fsub and not is_priv:
-            joined = await _is_user_joined_fsub(context.bot, fsub, user.id)
-            if not joined:
-                await query.answer("Channel join nahi mila — pehle join karo, phir verify tap karo.", show_alert=True)
+        if fsub_channels and not is_priv:
+            missing = []
+            for ch in fsub_channels:
+                if not await _is_user_joined_fsub(context.bot, ch, user.id):
+                    target, join_url = _normalize_fsub_target(ch)
+                    label = str(target) if isinstance(target, str) else "Official Channel"
+                    missing.append((label, join_url))
+            if missing:
+                rows = [
+                    [styled_btn(sc(f"Join {label}"), url=join_url, style="primary")]
+                    for label, join_url in missing
+                ]
+                rows.append([styled_btn(sc("Verify Membership"), callback_data="act:verify_fsub", style="success")])
+                try:
+                    await query.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(rows))
+                except TelegramError:
+                    pass
+                names = ", ".join(lbl for lbl, _ in missing)
+                await query.answer(f"Abhi join baki hai: {names}", show_alert=True)
                 return
         await query.answer("Verified! Welcome to KAI.")
         try:
@@ -1384,10 +1404,25 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     if data.startswith("chap_run:"):
-        await query.answer("Starting drill...")
+        await query.answer("Preparing chapter drill...")
         _, subj, idx_str = data.split(":")
         chaps = engine.get_chapters(subj)
         ch_name = chaps[int(idx_str)][0] if int(idx_str) < len(chaps) else None
+        if ch_name:
+            existing = engine.sample(count=5, stream="BOTH", subject=subj, chapter=ch_name)
+            if len(existing) < 5:
+                needed = 5 - len(existing)
+                exam = "JEE" if subj == "Mathematics" else ("NEET" if subj == "Biology" else user_row.get("stream", "NEET/JEE"))
+                fresh = await generate_ai_questions(
+                    topic=ch_name,
+                    subject=subj,
+                    exam=exam,
+                    count=needed,
+                    avoid_questions=[x["question"] for x in existing],
+                )
+                if fresh:
+                    db.add_custom_questions(fresh, added_by=0)
+                    engine.reload()
         await _start_mock_session(query.message, user.id, user_row["stream"], subject=subj, chapter=ch_name, count=5)
         return
 
@@ -1488,6 +1523,11 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
                 await msg.reply_text(fact_check)
             return
 
+        if bot_uname:
+            import re as _re
+            text = _re.sub(rf"@{_re.escape(bot_uname)}\b", "", text, flags=_re.IGNORECASE).strip() or "hey kai"
+            lower = text.lower()
+
         # 2b) Reply to ANY captionless photo in GC asking "ye kaise hoga?" / "solve"
         if replied and replied.photo and any(k in lower for k in ("samjha", "solve", "kaise", "doubt", "ans", "explain", "how", "?")):
             wait = await msg.reply_text("Reading image...")
@@ -1517,6 +1557,49 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     # 3) No-Command Natural Hinglish/English Intent Router
     intent, params = detect_intent(text)
+    if intent == "gen_questions":
+        subj = params.get("subject") or "ALL"
+        topic = params.get("topic") or (subj if subj != "ALL" else "High-Yield NCERT")
+        cnt = max(1, min(6, int(params.get("count") or 3)))
+        stream = params.get("stream") or (db.get_user(user.id) or {}).get("stream", "NEET")
+        if subj == "ALL":
+            subj = "JEE" if stream == "JEE" else "Biology"
+            if subj == "JEE":
+                subj = "Physics"
+        exam = "JEE" if subj == "Mathematics" else ("NEET" if subj == "Biology" else (stream if stream in ("NEET", "JEE") else "NEET/JEE"))
+        wait = await msg.reply_text(
+            f"Generating <b>{cnt}</b> fresh NTA/PW/Allen-level <b>{esc(subj)}</b> MCQs on <b>{esc(topic)}</b>...",
+            parse_mode=ParseMode.HTML,
+        )
+        qs = await generate_ai_questions(topic=topic, subject=subj, exam=exam, count=cnt)
+        if not qs:
+            await wait.edit_text("Abhi fresh questions generate nahi ho paye — bank se quiz bhej raha hoon.")
+            await send_quiz_poll_to_chat(bot=context.bot, chat_id=chat.id, stream=stream, subject=subj)
+            return
+        db.add_custom_questions(qs, added_by=user.id)
+        engine.reload()
+        try:
+            await wait.delete()
+        except TelegramError:
+            pass
+        chat_cfg = db.get_chat(chat.id) or {}
+        timer_sec = int(chat_cfg.get("poll_timer", 45)) if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 0
+        for i, q in enumerate(qs, 1):
+            pk = dict(
+                chat_id=chat.id,
+                question=truncate_poll_text(f"[{i}/{len(qs)}] {exam} | {q['subject']} — {q['chapter']} ({q.get('year', 'NTA 25-26')})\n{q['question']}", 295),
+                options=[truncate_poll_text(o, 95) for o in q["options"][:4]],
+                type=Poll.QUIZ,
+                correct_option_id=int(q["correct_index"]),
+                explanation=truncate_poll_text(q["explanation"], 195),
+                is_anonymous=False,
+            )
+            if timer_sec > 0:
+                pk["open_period"] = max(15, min(600, timer_sec))
+            p_msg = await context.bot.send_poll(**pk)
+            if p_msg and p_msg.poll:
+                db.save_active_poll(p_msg.poll.id, chat.id, q["id"], q["subject"], q["chapter"], q["correct_index"], exam_track=exam, message_id=p_msg.message_id)
+        return
     if intent in ("pyq", "quiz"):
         is_pyq = intent == "pyq"
         cnt = int(params.get("count") or 1)
