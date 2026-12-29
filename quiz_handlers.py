@@ -202,7 +202,7 @@ def _home_keyboard(stream: str = "NEET") -> InlineKeyboardMarkup:
         rows.append([styled_btn(sc("Open CBT Web Portal"), web_app=WebAppInfo(url=config.WEBAPP_URL), style="primary")])
     rows.append(
         [
-            styled_btn(sc("Refer & Earn XP"), callback_data="act:refer", style="success"),
+            styled_btn(sc("Invite Squad"), callback_data="act:refer", style="success"),
             styled_btn(sc("Commands"), callback_data="act:help"),
         ]
     )
@@ -387,10 +387,10 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             res = db.record_referral(user.id, ref_uid)
             if res:
                 user_row = db.get_user(user.id) or user_row
-                ref_welcome_note = "\n\n<b>Referral Bonus:</b> <code>+50 XP</code> credited to your account!"
+                ref_welcome_note = "\n\n<i>Welcome to KAI Arena — ab pehla poll solve karke apni rank khud kama!</i>"
                 try:
                     m_line = (
-                        f"\n<b>Milestone Unlocked:</b> <code>{res['milestone_title']}</code> (+{res['milestone_bonus']} Bonus XP)"
+                        f"\n<b>Squad Tier Unlocked:</b> <code>{res['milestone_title']}</code>"
                         if res.get("milestone_title")
                         else ""
                     )
@@ -399,8 +399,8 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                         text=(
                             f"<b>{sc('KAI • New Squad Recruit')}</b>\n"
                             f"──────────────────────\n"
-                            f'<a href="tg://user?id={user.id}">{esc(user.full_name)}</a> ne tumhare link se KAI join kiya!\n'
-                            f"<b>Reward:</b> <code>+{res['xp_earned']} XP</code> · <b>Total Refers:</b> <code>{res['new_count']}</code>"
+                            f'<a href="tg://user?id={user.id}">{esc(user.full_name)}</a> ne tumhare invite link se KAI join kiya!\n'
+                            f"<b>Total Refers:</b> <code>{res['new_count']}</code>"
                             f"{m_line}"
                         ),
                         parse_mode=ParseMode.HTML,
@@ -2170,7 +2170,7 @@ def _build_refer_view(user, bot_username: str) -> tuple[str, InlineKeyboardMarku
     ref_link = f"https://t.me/{uname}?start=ref_{user.id}"
     share_msg = (
         "Main KAI pe free NEET/JEE NTA polls, instant photo/PDF doubt solver aur formula sheets use kar raha hoon — "
-        "mere link se join kar, +50 XP bonus milega 💀"
+        "aaja dekhte hain kiski padhai aur accuracy zyada sharp hai 💀"
     )
     share_url = f"https://t.me/share/url?url={quote_plus(ref_link)}&text={quote_plus(share_msg)}"
 
@@ -2187,11 +2187,11 @@ def _build_refer_view(user, bot_username: str) -> tuple[str, InlineKeyboardMarku
         f"<b>{sc('Your Tier')}:</b> <code>{esc(badge)}</code>\n"
         f"<b>{sc('Total Refers')}:</b> <code>{cnt}</code>  {bar}\n"
         f"<b>{sc('Next Unlock')}:</b> {esc(nxt_desc)}\n\n"
-        f"<b>{sc('Milestones')}</b>\n"
-        f"• <b>1 Refer:</b> <code>+150 XP</code> · Arena Scout\n"
-        f"• <b>3 Refers:</b> <code>+500 Bonus XP</code> · Squad Leader\n"
-        f"• <b>5 Refers:</b> <code>+1000 Bonus XP</code> · Egoist Recruiter\n"
-        f"• <b>10 Refers:</b> <code>+2500 Bonus XP</code> · TOP 1% Elite Commander\n\n"
+        f"<b>{sc('Squad Milestones')}</b> <i>(Study Rank hamesha 100% padhai se hi milegi)</i>\n"
+        f"• <b>1 Refer:</b> <code>Arena Scout</code> Badge\n"
+        f"• <b>3 Refers:</b> <code>Squad Leader</code> Badge\n"
+        f"• <b>5 Refers:</b> <code>Egoist Recruiter</code> + Top Board\n"
+        f"• <b>10 Refers:</b> <code>TOP 1% Elite Commander</code> Crown\n\n"
         f"<b>{sc('Your Invite Link')}</b> (tap to copy):\n"
         f"<code>{esc(ref_link)}</code>\n\n"
         f"<b>{sc('Top Recruiters')}</b>\n"
@@ -2199,7 +2199,7 @@ def _build_refer_view(user, bot_username: str) -> tuple[str, InlineKeyboardMarku
     )
     kb = InlineKeyboardMarkup(
         [
-            [styled_btn(sc("Share Link & Earn +150 XP"), url=share_url, style="success")],
+            [styled_btn(sc("Challenge Your Friends"), url=share_url, style="success")],
             [styled_btn(sc("Back to Hub"), callback_data="menu:home", style="primary")],
         ]
     )
