@@ -173,20 +173,17 @@ async def send_gc_reaction(
     except TelegramError:
         return
 
-    # Strict Mood-Aware Sticker / GIF (14% normal rate; always fires on 3+ streak / 2+ wrong streak; 50s GC cooldown)
+    # Rare, Owner-Curated Milestone-Only Sticker / GIF (ZERO random spam; only fires on 5+ streak or 3+ wrong streak)
     if media_enabled:
-        is_milestone = (is_correct and combo >= 3) or ((not is_correct) and wrong_streak >= 2)
-        if is_milestone or random.random() < 0.14:
-            if is_correct:
-                mood = "hype" if combo >= 3 else ("shocked" if random.random() < 0.25 else "hype")
-            else:
-                mood = "shocked" if wrong_streak >= 4 else "roast"
+        is_milestone = (is_correct and combo >= 5) or ((not is_correct) and wrong_streak >= 3)
+        if is_milestone:
+            mood = "hype" if is_correct else ("shocked" if wrong_streak >= 4 else "roast")
             sent_stk = await send_mood_sticker(
                 bot=bot,
                 chat_id=chat_id,
                 mood=mood,
-                force=bool(combo in (3, 5, 7, 10)),
-                cooldown_sec=50,
+                force=False,
+                cooldown_sec=180,
                 auto_delete_sec=auto_delete_sec,
             )
             if not sent_stk and is_milestone:
@@ -248,18 +245,7 @@ async def send_mood_sticker(
     pool = list(db.get_mood_stickers(m))
     chosen = _pick_non_repeating_sticker(chat_id, pool)
 
-    # Smart fallback: match exact emoji inside sticker set, NEVER echo the exact same sticker back
-    if not chosen and fallback_set_name and match_emoji:
-        try:
-            sset = await bot.get_sticker_set(name=fallback_set_name)
-            matching = [
-                st.file_id for st in sset.stickers
-                if st.emoji == match_emoji and (not exclude_file_unique_id or st.file_unique_id != exclude_file_unique_id)
-            ]
-            if matching:
-                chosen = _pick_non_repeating_sticker(chat_id, matching)
-        except TelegramError:
-            pass
+    # Strictly use Owner-curated mood pools only — NEVER steal or echo random stickers from user packs
 
     if not chosen:
         return False
