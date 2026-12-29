@@ -39,6 +39,7 @@ from intent_router import detect_concept_misconception, detect_intent, extract_m
 from roast_engine import send_mood_sticker
 from sticker_brain import extract_sticker_pack_name, import_sticker_pack, pick_smart_sticker
 from logger_utils import send_log
+from reality_engine import get_exam_countdowns
 from ui_helpers import accuracy_pct, esc, md_to_tg_html, progress_bar, sc, styled_btn, truncate_poll_text
 
 logger = logging.getLogger(__name__)
