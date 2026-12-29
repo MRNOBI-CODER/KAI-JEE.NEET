@@ -278,15 +278,15 @@ class Database:
     def get_force_sub_list(self) -> list[str]:
         """Return list of active Force-Sub channels (supports multiple comma/space-separated channels; 'OFF' disables all)."""
         raw = self.get_setting("force_sub", "__DEFAULT__")
-        if raw == "__DEFAULT__":
-            parts = [p.strip() for p in re.split(r"[,\s]+", config.FORCE_SUB_CHANNEL or "") if p.strip()]
-            for extra in getattr(config, "EXTRA_FORCE_SUB_CHANNELS", []):
-                if extra and not any(extra.lstrip("@").lower() == p.lstrip("@").lower() for p in parts):
-                    parts.append(extra)
-            return parts
-        if not raw or raw.strip().upper() in ("OFF", "NONE", "0"):
+        if raw != "__DEFAULT__" and (not raw or raw.strip().upper() in ("OFF", "NONE", "0")):
             return []
-        return [p.strip() for p in re.split(r"[,\s]+", raw) if p.strip()]
+        source_str = (config.FORCE_SUB_CHANNEL or "") if raw == "__DEFAULT__" else raw
+        parts = [p.strip() for p in re.split(r"[,\s]+", source_str) if p.strip()]
+        for extra in getattr(config, "EXTRA_FORCE_SUB_CHANNELS", []):
+            extra_slug = extra.split("t.me/")[-1].strip("/").lstrip("@").lower()
+            if extra_slug and not any(p.split("t.me/")[-1].strip("/").lstrip("@").lower() == extra_slug for p in parts):
+                parts.append(extra)
+        return parts
 
     def get_force_sub(self) -> str:
         channels = self.get_force_sub_list()
