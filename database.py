@@ -127,7 +127,7 @@ class Database:
                     reactions_enabled INTEGER DEFAULT 1,
                     media_reactions_enabled INTEGER DEFAULT 1,
                     natural_chat_enabled INTEGER DEFAULT 1,
-                    auto_delete_sec INTEGER DEFAULT 90,
+                    auto_delete_sec INTEGER DEFAULT 0,
                     empty_poll_streak INTEGER DEFAULT 0,
                     is_sleeping INTEGER DEFAULT 0,
                     session_target INTEGER DEFAULT 25,
@@ -225,13 +225,33 @@ class Database:
             _migrate("users", {
                 "weak_chapters_json": "TEXT DEFAULT '{}'",
                 "chat_history_json": "TEXT DEFAULT '[]'",
+                "referred_by": "INTEGER DEFAULT 0",
+                "referrals_count": "INTEGER DEFAULT 0",
             })
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS study_vault (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    source_type TEXT DEFAULT 'pdf',
+                    source_ref TEXT DEFAULT '',
+                    summary TEXT NOT NULL,
+                    added_by INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            # One-time migration: turn off legacy 90s auto-delete default so KAI stops deleting its own GC replies
+            migrated = conn.execute("SELECT value FROM settings WHERE key='v63_autodelete_off'").fetchone()
+            if not migrated:
+                conn.execute("UPDATE chats SET auto_delete_sec = 0 WHERE auto_delete_sec = 90")
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('v63_autodelete_off', '1')")
             _migrate("chats", {
                 "roast_mode": "TEXT DEFAULT 'savage'",
                 "reactions_enabled": "INTEGER DEFAULT 1",
                 "media_reactions_enabled": "INTEGER DEFAULT 1",
                 "natural_chat_enabled": "INTEGER DEFAULT 1",
-                "auto_delete_sec": "INTEGER DEFAULT 90",
+                "auto_delete_sec": "INTEGER DEFAULT 0",
                 "empty_poll_streak": "INTEGER DEFAULT 0",
                 "is_sleeping": "INTEGER DEFAULT 0",
                 "session_target": "INTEGER DEFAULT 25",
@@ -1075,5 +1095,197 @@ class Database:
                 "mongo_active": 1 if self.mongo.enabled else 0,
             }
 
+
+    # ---------- Study Knowledge Vault (Owner PDF / YouTube / Web Auto-Save & Recall) ----------
+    def add_vault_entry(
+        self,
+        title: str,
+        source_type: str,
+        source_ref: str,
+        summary: str,
+        added_by: int = 0,
+    ) -> int:
+        now = datetime.utcnow().isoformat()
+        clean_title = (title or "Study Note").strip()[:160]
+        clean_sum = (summary or "").strip()[:4000]
+        with self._conn() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO study_vault (title, source_type, source_ref, summary, added_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (clean_title, source_type[:32], (source_ref or "")[:300], clean_sum, int(added_by or 0), now),
+            )
+            row_id = int(cur.lastrowid or 0)
+        if self._mongo is not None:
+            try:
+                self._mongo["study_vault"].insert_one(
+                    {
+                        "id": row_id,
+                        "title": clean_title,
+                        "source_type": source_type[:32],
+                        "source_ref": (source_ref or "")[:300],
+                        "summary": clean_sum,
+                        "added_by": int(added_by or 0),
+                        "created_at": now,
+                    }
+                )
+            except Exception:
+                pass
+        return row_id
+
+    def get_vault_count(self) -> int:
+        with self._conn() as conn:
+            row = conn.execute("SELECT COUNT(*) AS c FROM study_vault").fetchone()
+            return int(row["c"]) if row else 0
+
+    def list_vault_entries(self, limit: int = 10) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id, title, source_type, source_ref, summary, created_at FROM study_vault ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def search_vault(self, query: str, limit: int = 2) -> list[dict[str, Any]]:
+        tokens = [t.lower() for t in re.findall(r"[a-zA-Z0-9]{3,}", query or "") if t.lower() not in (
+            "the", "and", "for", "with", "what", "how", "why", "kya", "hai", "kaise", "bata", "explain", "solve", "kai"
+        )]
+        if not tokens:
+            return []
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id, title, source_type, source_ref, summary FROM study_vault ORDER BY id DESC LIMIT 120"
+            ).fetchall()
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for r in rows:
+            hay = f"{r['title']} {r['summary']}".lower()
+            score = sum(3 if t in r["title"].lower() else 1 for t in tokens if t in hay)
+            if score >= 2:
+                scored.append((score, dict(r)))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [item for _, item in scored[:limit]]
+
+    # ---------- Viral Egoist Referral System (/refer + /start ref_<id>) ----------
+    @staticmethod
+    def get_referral_badge(count: int) -> tuple[str, int, str]:
+        """Return (current_badge, next_milestone_target, next_reward_desc)."""
+        if count >= 10:
+            return ("TOP 1% ELITE COMMANDER", 10, "Max Tier Unlocked (+2500 XP)")
+        if count >= 5:
+            return ("Egoist Recruiter", 10, "+2500 Bonus XP + Elite Commander")
+        if count >= 3:
+            return ("Squad Leader", 5, "+1000 Bonus XP + Egoist Recruiter")
+        if count >= 1:
+            return ("Arena Scout", 3, "+500 Bonus XP + Squad Leader")
+        return ("Solo Aspirant", 1, "+150 XP + Arena Scout Badge")
+
+    def record_referral(self, new_user_id: int, referrer_id: int) -> dict[str, Any] | None:
+        """Credit a unique referral safely (no self-refer, no double-credit). Returns reward dict or None."""
+        if not new_user_id or not referrer_id or int(new_user_id) == int(referrer_id):
+            return None
+        with self._conn() as conn:
+            u_new = conn.execute("SELECT referred_by FROM users WHERE user_id = ?", (new_user_id,)).fetchone()
+            u_ref = conn.execute(
+                "SELECT user_id, full_name, referrals_count, xp FROM users WHERE user_id = ?",
+                (referrer_id,),
+            ).fetchone()
+            if not u_new or not u_ref:
+                return None
+            if int(u_new["referred_by"] or 0) != 0:
+                return None  # Already referred once
+
+            new_cnt = int(u_ref["referrals_count"] or 0) + 1
+            base_xp = 150
+            milestone_bonus = 0
+            milestone_title = ""
+            if new_cnt == 3:
+                milestone_bonus, milestone_title = 500, "Squad Leader"
+            elif new_cnt == 5:
+                milestone_bonus, milestone_title = 1000, "Egoist Recruiter"
+            elif new_cnt == 10:
+                milestone_bonus, milestone_title = 2500, "TOP 1% ELITE COMMANDER"
+
+            total_ref_xp = base_xp + milestone_bonus
+            conn.execute(
+                "UPDATE users SET referred_by = ?, xp = xp + 50 WHERE user_id = ?",
+                (referrer_id, new_user_id),
+            )
+            conn.execute(
+                "UPDATE users SET referrals_count = ?, xp = xp + ? WHERE user_id = ?",
+                (new_cnt, total_ref_xp, referrer_id),
+            )
+        if self._mongo is not None:
+            try:
+                self._mongo["users"].update_one(
+                    {"user_id": new_user_id},
+                    {"$set": {"referred_by": referrer_id}, "$inc": {"xp": 50}},
+                )
+                self._mongo["users"].update_one(
+                    {"user_id": referrer_id},
+                    {"$set": {"referrals_count": new_cnt}, "$inc": {"xp": total_ref_xp}},
+                )
+            except Exception:
+                pass
+        return {
+            "referrer_id": referrer_id,
+            "new_count": new_cnt,
+            "xp_earned": total_ref_xp,
+            "milestone_bonus": milestone_bonus,
+            "milestone_title": milestone_title,
+        }
+
+    def get_referral_stats(self, user_id: int) -> dict[str, Any]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT referrals_count, referred_by FROM users WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        cnt = int(row["referrals_count"] or 0) if row else 0
+        badge, nxt_target, nxt_desc = self.get_referral_badge(cnt)
+        return {
+            "count": cnt,
+            "badge": badge,
+            "next_target": nxt_target,
+            "next_desc": nxt_desc,
+        }
+
+    def get_top_referrers(self, limit: int = 8) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT user_id, full_name, referrals_count, xp FROM users WHERE referrals_count > 0 ORDER BY referrals_count DESC, xp DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---------- Live News Radar Dedup & Broadcast Targets ----------
+    def is_news_seen(self, news_id: str) -> bool:
+        raw = self.get_setting("seen_news_ids", "[]")
+        try:
+            arr = json.loads(raw) if raw else []
+        except Exception:
+            arr = []
+        return news_id in arr
+
+    def mark_news_seen(self, news_id: str) -> None:
+        raw = self.get_setting("seen_news_ids", "[]")
+        try:
+            arr = json.loads(raw) if raw else []
+        except Exception:
+            arr = []
+        if news_id not in arr:
+            arr.append(news_id)
+            arr = arr[-100:]
+            self.set_setting("seen_news_ids", json.dumps(arr))
+
+    def get_all_chat_ids(self) -> list[int]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT chat_id FROM chats WHERE chat_type IN ('group', 'supergroup')").fetchall()
+        return [int(r["chat_id"]) for r in rows]
+
+    def get_all_user_ids(self) -> list[int]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT user_id FROM users").fetchall()
+        return [int(r["user_id"]) for r in rows]
 
 db = Database()
