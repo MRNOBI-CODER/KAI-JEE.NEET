@@ -84,6 +84,7 @@ class Database:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.mongo = MongoMemoryMirror()
         self._init_schema()
+        self._ensure_v5_columns()
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30)
@@ -282,6 +283,21 @@ class Database:
         except ValueError:
             return 0
 
+    def get_welcome_media(self) -> str:
+        return self.get_setting("welcome_media", "") or ""
+
+    def get_mood_stickers(self, mood: str) -> list[str]:
+        """Return mood-tagged sticker pool, falling back only to tightly matching legacy pools."""
+        m = (mood or "").strip().lower()
+        items = self.get_media_pool(f"stickers_{m}")
+        if items:
+            return items
+        if m == "hype":
+            return self.get_media_pool("stickers_right")
+        if m == "roast":
+            return self.get_media_pool("stickers_wrong")
+        return []
+
     def get_start_media(self) -> str:
         return self.get_setting("start_media", config.START_MEDIA_URL)
 
@@ -330,6 +346,71 @@ class Database:
             return [int(r["user_id"]) for r in conn.execute("SELECT user_id FROM sudo_users ORDER BY user_id").fetchall()]
 
     # ---------- Users & Long-Term Student Memory ----------
+    def _ensure_v5_columns(self) -> None:
+        with _LOCK, self._conn() as conn:
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+            for col, ddl in (
+                ("last_chat_id", "INTEGER DEFAULT 0"),
+                ("last_active_at", "TEXT DEFAULT ''"),
+                ("last_nudge_at", "TEXT DEFAULT ''"),
+            ):
+                if col not in cols:
+                    conn.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
+
+    def touch_user_activity(self, user_id: int, chat_id: int = 0) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with _LOCK, self._conn() as conn:
+            if chat_id and chat_id < 0:
+                conn.execute(
+                    "UPDATE users SET last_active_at = ?, last_chat_id = ? WHERE user_id = ?",
+                    (now_iso, int(chat_id), int(user_id)),
+                )
+            else:
+                conn.execute(
+                    "UPDATE users SET last_active_at = ? WHERE user_id = ?",
+                    (now_iso, int(user_id)),
+                )
+
+    def get_inactive_students(self, hours: int = 24, limit: int = 20) -> list[dict[str, Any]]:
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(hours=hours)).isoformat()
+        nudge_cutoff = (now - timedelta(hours=24)).isoformat()
+        with _LOCK, self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT user_id, username, full_name, stream, streak_days,
+                       weak_chapters_json, last_chat_id, last_active_at, last_nudge_at
+                FROM users
+                WHERE is_banned = 0
+                  AND last_active_at != ''
+                  AND last_active_at <= ?
+                  AND (last_nudge_at = '' OR last_nudge_at <= ?)
+                ORDER BY streak_days DESC, last_active_at ASC
+                LIMIT ?
+                """,
+                (cutoff, nudge_cutoff, int(limit)),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                try:
+                    wc = json.loads(d.get("weak_chapters_json") or "{}")
+                    d["weak_chapters"] = [
+                        k for k, v in sorted(wc.items(), key=lambda x: x[1], reverse=True) if v > 0
+                    ][:3]
+                except Exception:
+                    d["weak_chapters"] = []
+                out.append(d)
+            return out
+
+    def mark_student_nudged(self, user_id: int) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with _LOCK, self._conn() as conn:
+            conn.execute(
+                "UPDATE users SET last_nudge_at = ? WHERE user_id = ?",
+                (now_iso, int(user_id)),
+            )
+
     def upsert_user(self, user_id: int, username: str = "", full_name: str = "") -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         today = date.today().isoformat()
