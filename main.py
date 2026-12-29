@@ -249,8 +249,10 @@ async def _sticker_or_gif_router(update: Update, context) -> None:
                     is_group=is_group,
                     is_gif=bool(msg.animation and not msg.sticker),
                 ),
-                timeout=18.0,
+                timeout=25.0,
             ) or ""
+        except asyncio.TimeoutError:
+            logger.info("Sticker AI reply timed out (25s) — using crisp fallback")
         except Exception as ai_exc:
             logger.warning("Sticker AI reply failed: %s", ai_exc)
             asyncio.create_task(send_error_log(context.bot, "sticker_ai_reply", ai_exc, chat_id=chat.id, user_id=user.id))
@@ -284,6 +286,11 @@ async def _sticker_or_gif_router(update: Update, context) -> None:
                         exclude_file_unique_id=(msg.sticker.file_unique_id if msg.sticker else None),
                     )
                     if fid:
+                        try:
+                            await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.CHOOSE_STICKER)
+                            await asyncio.sleep(0.65)
+                        except Exception:
+                            pass
                         await msg.reply_sticker(sticker=fid)
                 except Exception as st_exc:
                     logger.debug("Sticker-back send skipped: %s", st_exc)
