@@ -146,6 +146,13 @@ async def _check_access(update: Update, context: ContextTypes.DEFAULT_TYPE, enfo
     return True
 
 
+async def _send_action(bot, chat_id: int, action: str = ChatAction.TYPING) -> None:
+    try:
+        await bot.send_chat_action(chat_id=chat_id, action=action)
+    except Exception:
+        pass
+
+
 def _home_text(user_row: dict[str, Any]) -> str:
     qc = engine.get_counts()
     stream = user_row.get("stream", "NEET")
@@ -155,15 +162,14 @@ def _home_text(user_row: dict[str, Any]) -> str:
     raw_name = " ".join((user_row.get("full_name") or "Student").split()).strip() or "Student"
     name_html = f'<a href="tg://user?id={uid}">{esc(raw_name)}</a>' if uid else esc(raw_name)
     return (
-        f"╭─ <b>{sc(db.get_bot_name())}</b>  ·  <code>{sc('NEET & JEE Companion')}</code>\n"
-        f"├─────────────────────\n"
-        f"│ <b>{sc('Aspirant')}:</b> {name_html}\n"
-        f"│ <b>{sc('Track')}:</b> <code>{stream}</code>  ·  <b>{sc('Streak')}:</b> <code>{streak}d</code>\n"
-        f"│ <b>{sc('Tier')}:</b> {esc(config.get_rank(xp))} (<code>{xp} XP</code>)\n"
-        f"├─────────────────────\n"
-        f"│ <b>{sc('Question Bank')}:</b> <code>{qc['Total']} MCQs</code> + Auto-Fresh\n"
-        f"│ Bio <code>{qc['Biology']}</code> · Chem <code>{qc['Chemistry']}</code> · Phy <code>{qc['Physics']}</code> · Maths <code>{qc['Mathematics']}</code>\n"
-        f"╰─────────────────────\n"
+        f"<b>{sc(db.get_bot_name())}</b> · <code>{sc('NEET & JEE Companion')}</code>\n"
+        f"──────────────────────\n"
+        f"<b>{sc('Aspirant')}:</b> {name_html}\n"
+        f"<b>{sc('Track')}:</b> <code>{stream}</code> · <b>{sc('Streak')}:</b> <code>{streak}d</code>\n"
+        f"<b>{sc('Tier')}:</b> {esc(config.get_rank(xp))} (<code>{xp} XP</code>)\n"
+        f"──────────────────────\n"
+        f"<b>{sc('Question Bank')}:</b> <code>{qc['Total']} MCQs</code> + Auto-Fresh\n"
+        f"Bio <code>{qc['Biology']}</code> · Chem <code>{qc['Chemistry']}</code> · Phy <code>{qc['Physics']}</code> · Maths <code>{qc['Mathematics']}</code>\n\n"
         f"<i>Send any doubt, photo, link, PDF, or voice note — or launch a test below.</i>"
     )
 
@@ -212,14 +218,13 @@ def _gc_setup_text(cfg: dict[str, Any]) -> str:
     chat_state = "ON" if cfg.get("natural_chat_enabled", 1) else "OFF"
     timer_lbl = "Open" if int(cfg.get("poll_timer") or 0) <= 0 else f"{cfg.get('poll_timer')}s"
     return (
-        f"╭─ <b>{sc('KAI • Group Control Panel')}</b>\n"
-        f"├─────────────────────\n"
-        f"│ <b>{sc('Exam Mode')}:</b> <code>{mode_label}</code>\n"
-        f"│ <b>{sc('Auto Quiz')}:</b> <code>{auto_state}</code> ({cfg.get('subject', 'ALL')} · {cfg.get('interval_minutes', 60)}m · {timer_lbl})\n"
-        f"│ <b>{sc('Poll Reactions')}:</b> <code>{react_state}</code> (+1 / -1)\n"
-        f"│ <b>{sc('Smart Stickers')}:</b> <code>{media_state}</code>\n"
-        f"│ <b>{sc('AI Chat & Doubts')}:</b> <code>{chat_state}</code>\n"
-        f"╰─────────────────────\n"
+        f"<b>{sc('KAI • Group Control Panel')}</b>\n"
+        f"──────────────────────\n"
+        f"<b>{sc('Exam Mode')}:</b> <code>{mode_label}</code>\n"
+        f"<b>{sc('Auto Quiz')}:</b> <code>{auto_state}</code> ({cfg.get('subject', 'ALL')} · {cfg.get('interval_minutes', 60)}m · {timer_lbl})\n"
+        f"<b>{sc('Poll Reactions')}:</b> <code>{react_state}</code> (+1 / -1)\n"
+        f"<b>{sc('Smart Stickers')}:</b> <code>{media_state}</code>\n"
+        f"<b>{sc('AI Chat & Doubts')}:</b> <code>{chat_state}</code>\n\n"
         f"<i>Admins can toggle any module in one tap below.</i>"
     )
 
@@ -443,13 +448,12 @@ async def ping_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     up_min = int((time.time() - BOT_START_TS) // 60)
     qc = engine.get_counts()
     text = (
-        f"╭─ <b>{sc('KAI • System Status')}</b>\n"
-        f"├─────────────────────\n"
-        f"│ <b>{sc('Latency')}:</b> <code>{ms} ms</code>\n"
-        f"│ <b>{sc('Uptime')}:</b> <code>{up_min} min</code>\n"
-        f"│ <b>{sc('Question Bank')}:</b> <code>{qc['Total']} MCQs</code>\n"
-        f"│ <b>{sc('Sticker Bank')}:</b> <code>{len(db.get_sticker_bank())} curated</code>\n"
-        f"╰─────────────────────"
+        f"<b>{sc('KAI • System Status')}</b>\n"
+        f"──────────────────────\n"
+        f"<b>{sc('Latency')}:</b> <code>{ms} ms</code>\n"
+        f"<b>{sc('Uptime')}:</b> <code>{up_min} min</code>\n"
+        f"<b>{sc('Question Bank')}:</b> <code>{qc['Total']} MCQs</code>\n"
+        f"<b>{sc('Sticker Bank')}:</b> <code>{len(db.get_sticker_bank())} curated</code>"
     )
     ping_media = db.get_ping_media()
     if ping_media:
@@ -464,25 +468,22 @@ async def ping_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = (
-        f"╭─ <b>{sc('KAI • Command Directory')}</b>\n"
-        f"├─────────────────────\n"
-        f"│ <b>{sc('Quiz & Mock Engines')}</b>\n"
-        "│ • <code>/neet</code> · <code>/jee</code> · <code>/quiz</code> · <code>/pyq</code>\n"
-        "│ • <code>/mock [subject] [count]</code> — Timed NTA (+4/-1)\n"
-        "│ • <code>/chapter</code> · <code>/report</code> · <code>/bookmarks</code>\n"
-        f"├─────────────────────\n"
-        f"│ <b>{sc('AI Mentor & Multimodal')}</b>\n"
-        "│ • <code>/ask &lt;doubt&gt;</code> — Concept + exam trick\n"
-        "│ • <code>/formula &lt;topic&gt;</code> · <code>/revision</code> · <code>/timetable [hrs]</code>\n"
-        "│ • <code>/exams</code> — Live NEET &amp; JEE Countdown Radar\n"
-        "│ • <code>/genquiz &lt;subject&gt; &lt;topic&gt;</code> — Fresh PW/Allen polls\n"
-        "│ • <code>/yt &lt;url&gt;</code> — Smart Lecture Notes + Quiz\n"
-        "│ • Drop any <b>Photo</b>, <b>PDF</b>, <b>Voice</b>, <b>Link</b>, or reply to a poll\n"
-        f"├─────────────────────\n"
-        f"│ <b>{sc('Group & Standings')}</b>\n"
-        "│ • <code>/settings</code> · <code>/autoquiz</code> · <code>/stopquiz</code>\n"
-        "│ • <code>/leaderboard</code> · <code>/dailytop</code> · <code>/profile</code>\n"
-        f"╰─────────────────────"
+        f"<b>{sc('KAI • Command Directory')}</b>\n"
+        f"──────────────────────\n\n"
+        f"<b>{sc('Quiz & Mock Engines')}</b>\n"
+        "• <code>/neet</code> · <code>/jee</code> · <code>/quiz</code> · <code>/pyq</code>\n"
+        "• <code>/mock [subject] [count]</code> — Timed NTA (+4/-1)\n"
+        "• <code>/chapter</code> · <code>/report</code> · <code>/bookmarks</code>\n\n"
+        f"<b>{sc('AI Mentor & Multimodal')}</b>\n"
+        "• <code>/ask &lt;doubt&gt;</code> — Concept + exam trick\n"
+        "• <code>/formula &lt;topic&gt;</code> · <code>/revision</code> · <code>/timetable [hrs]</code>\n"
+        "• <code>/exams</code> — Live NEET &amp; JEE Countdown Radar\n"
+        "• <code>/genquiz &lt;subject&gt; &lt;topic&gt;</code> — Fresh PW/Allen polls\n"
+        "• <code>/yt &lt;url&gt;</code> — Smart Lecture Notes + Quiz\n"
+        "• Send any <b>Photo</b>, <b>PDF</b>, <b>Voice</b>, <b>Link</b>, or reply to a poll\n\n"
+        f"<b>{sc('Group & Standings')}</b>\n"
+        "• <code>/settings</code> · <code>/autoquiz</code> · <code>/stopquiz</code>\n"
+        "• <code>/leaderboard</code> · <code>/dailytop</code> · <code>/profile</code>"
     )
     await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML)
 
@@ -493,16 +494,14 @@ async def exams_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     items = get_exam_countdowns()
     lines = [
-        f"│ <b>{esc(str(it['name']))}:</b> <code>{it['days_left']}d left</code>  <i>(~{esc(str(it['date_str']))})</i>"
+        f"• <b>{esc(str(it['name']))}:</b> <code>{it['days_left']}d left</code> <i>(~{esc(str(it['date_str']))})</i>"
         for it in items
     ]
     out = (
-        f"╭─ <b>{sc('KAI • Live Exam Radar')}</b>\n"
-        f"├─────────────────────\n"
+        f"<b>{sc('KAI • Live Exam Radar')}</b>\n"
+        f"──────────────────────\n"
         + "\n".join(lines)
-        + "\n├─────────────────────\n"
-        f"│ <i>Har din kam ho raha hai 💀 Excuse chhodo, weak chapter khatam karo.</i>\n"
-        f"╰─────────────────────"
+        + "\n\n<i>Har din kam ho raha hai 💀 Excuse chhodo, weak chapter khatam karo.</i>"
     )
     await update.effective_message.reply_text(out, parse_mode=ParseMode.HTML)
 
@@ -522,15 +521,14 @@ async def formula_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await msg.reply_text("Usage: <code>/formula Ray Optics</code> ya <code>/formula Thermodynamics</code>", parse_mode=ParseMode.HTML)
         return
     u = db.upsert_user(user.id, user.username or "", user.full_name)
-    wait = await msg.reply_text(f"Building formula cheat sheet for <b>{esc(topic)}</b>...", parse_mode=ParseMode.HTML)
+    await _send_action(context.bot, update.effective_chat.id, ChatAction.TYPING)
     sheet = await generate_formula_sheet(topic, stream=u.get("stream", "NEET/JEE"))
     out = (
-        f"╭─ <b>{sc('Formula & Trap Sheet')}</b> · <code>{esc(topic[:40])}</code>\n"
-        f"├─────────────────────\n"
-        f"{md_to_tg_html(sheet[:3400])}\n"
-        f"╰─────────────────────"
+        f"<b>{sc('Formula & Trap Sheet')}</b> · <code>{esc(topic[:40])}</code>\n"
+        f"──────────────────────\n"
+        f"{md_to_tg_html(sheet[:3400])}"
     )
-    await wait.edit_text(out, parse_mode=ParseMode.HTML)
+    await msg.reply_text(out, parse_mode=ParseMode.HTML)
 
 
 async def timetable_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -550,15 +548,14 @@ async def timetable_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         elif a.upper() in ("NEET", "JEE"):
             stream = a.upper()
     mem = db.get_student_memory_context(user.id)
-    wait = await msg.reply_text(f"Building your {hours}h {stream} battle timetable...")
+    await _send_action(context.bot, update.effective_chat.id, ChatAction.TYPING)
     plan = await generate_study_timetable(hours, stream, mem.get("weak_chapters") or [])
     out = (
-        f"╭─ <b>{sc('KAI • Battle Timetable')}</b> · <code>{hours}h {stream}</code>\n"
-        f"├─────────────────────\n"
-        f"{md_to_tg_html(plan[:3400])}\n"
-        f"╰─────────────────────"
+        f"<b>{sc('KAI • Battle Timetable')}</b> · <code>{hours}h {stream}</code>\n"
+        f"──────────────────────\n"
+        f"{md_to_tg_html(plan[:3400])}"
     )
-    await wait.edit_text(out, parse_mode=ParseMode.HTML)
+    await msg.reply_text(out, parse_mode=ParseMode.HTML)
 
 
 async def revision_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -574,7 +571,7 @@ async def revision_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     custom = " ".join(context.args).strip() if context.args else ""
     weak = mem.get("weak_chapters") or []
     target_ch = custom or (weak[0] if weak else ("Cell Cycle and Cell Division" if u.get("stream") == "NEET" else "Kinematics"))
-    wait = await msg.reply_text(f"Loading 5-min revision sniper for <b>{esc(target_ch)}</b>...", parse_mode=ParseMode.HTML)
+    await _send_action(context.bot, update.effective_chat.id, ChatAction.TYPING)
     capsule = await generate_revision_capsule(target_ch, stream=u.get("stream", "NEET/JEE"))
     ckey = f"rev{abs(hash(target_ch)) % 10**7}"
     _YT_QUIZ_CACHE[ckey] = {"title": target_ch, "stream": u.get("stream", "NEET")}
@@ -582,13 +579,12 @@ async def revision_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         [[styled_btn(sc("Drill This Chapter (3 Polls)"), callback_data=f"ytquiz:{ckey}", style="success")]]
     )
     out = (
-        f"╭─ <b>{sc('5-Min Revision Sniper')}</b>\n"
-        f"│ <b>Target:</b> <code>{esc(target_ch[:60])}</code>\n"
-        f"├─────────────────────\n"
-        f"{md_to_tg_html(capsule[:3300])}\n"
-        f"╰─────────────────────"
+        f"<b>{sc('5-Min Revision Sniper')}</b>\n"
+        f"<b>Target:</b> <code>{esc(target_ch[:60])}</code>\n"
+        f"──────────────────────\n"
+        f"{md_to_tg_html(capsule[:3300])}"
     )
-    await wait.edit_text(out, parse_mode=ParseMode.HTML, reply_markup=kb)
+    await msg.reply_text(out, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 async def _dispatch_track_poll(update: Update, context: ContextTypes.DEFAULT_TYPE, forced_track: str | None = None, pyq_only: bool = False) -> None:
@@ -819,14 +815,13 @@ async def report_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not latest:
         await update.effective_message.reply_text("No completed mock tests found. Start one with /mock.")
         return
-    wait = await update.effective_message.reply_text("Generating NTA PDF Report Card...")
+    await _send_action(context.bot, update.effective_chat.id, ChatAction.UPLOAD_DOCUMENT)
     pdf_path = generate_pdf_report(user.full_name, latest)
     await update.effective_message.reply_document(
         document=pdf_path.open("rb"),
         filename=pdf_path.name,
         caption=f"NTA Score Report — {latest['nta_score']}/{latest['max_score']} ({latest['subject']})",
     )
-    await wait.delete()
 
 
 async def chapter_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -924,12 +919,12 @@ async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     user = update.effective_user
     mem = db.get_student_memory_context(user.id) if user else None
-    wait = await update.effective_message.reply_text("Analyzing...")
+    await _send_action(context.bot, update.effective_chat.id, ChatAction.TYPING)
     ans = await solve_doubt(doubt, mem)
     if user:
         db.append_student_chat(user.id, "user", doubt)
         db.append_student_chat(user.id, "kai", ans)
-    await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
+    await update.effective_message.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
 
 async def photo_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -953,11 +948,11 @@ async def photo_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not await _check_access(update, context):
         return
     user_row = db.upsert_user(user.id, user.username or "", user.full_name)
-    wait = await msg.reply_text("Reading question image...")
+    await _send_action(context.bot, chat.id, ChatAction.TYPING)
     tg_file = await msg.photo[-1].get_file()
     img_bytes = bytes(await tg_file.download_as_bytearray())
     ans = await solve_photo_doubt(img_bytes, caption=msg.caption or "", stream=user_row.get("stream", "NEET/JEE"))
-    await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
+    await msg.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
 
 async def voice_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -976,11 +971,11 @@ async def voice_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not await _check_access(update, context):
         return
     user_row = db.upsert_user(user.id, user.username or "", user.full_name)
-    wait = await msg.reply_text("Listening...")
+    await _send_action(context.bot, chat.id, ChatAction.TYPING)
     tg_file = await msg.voice.get_file()
     audio_bytes = bytes(await tg_file.download_as_bytearray())
     ans = await solve_voice_doubt(audio_bytes, stream=user_row.get("stream", "NEET/JEE"))
-    await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
+    await msg.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
 
 async def video_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1006,23 +1001,23 @@ async def video_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
 
     user_row = db.upsert_user(user.id, user.username or "", user.full_name)
-    wait = await msg.reply_text("Analyzing video clip...")
+    await _send_action(context.bot, chat.id, ChatAction.TYPING)
     tg_file = await msg.video.get_file()
     vid_bytes = bytes(await tg_file.download_as_bytearray())
     ans = await solve_video_doubt(vid_bytes, caption=msg.caption or "", stream=user_row.get("stream", "NEET/JEE"))
-    await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
+    await msg.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
 
 async def _run_youtube_analysis(msg, user, url_text: str) -> None:
     user_row = db.upsert_user(user.id, user.username or "", user.full_name)
-    wait = await msg.reply_text("Checking link...")
+    await _send_action(msg.get_bot(), msg.chat_id, ChatAction.TYPING)
     yt_info = await fetch_youtube_context(url_text)
     if not yt_info:
-        await wait.edit_text("Invalid YouTube link. Send a valid youtube.com or youtu.be URL.")
+        await msg.reply_text("Invalid YouTube link. Send a valid youtube.com or youtu.be URL.")
         return
     is_study, summary = await analyze_youtube_lecture(yt_info, stream=user_row.get("stream", "NEET/JEE"))
     if not is_study:
-        await wait.edit_text(md_to_tg_html(summary[:1200]), parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        await msg.reply_text(md_to_tg_html(summary[:1200]), parse_mode=ParseMode.HTML, disable_web_page_preview=True)
         return
     vid = yt_info["video_id"]
     _YT_QUIZ_CACHE[vid] = {"title": yt_info["title"], "stream": user_row.get("stream", "NEET")}
@@ -1030,27 +1025,27 @@ async def _run_youtube_analysis(msg, user, url_text: str) -> None:
         [[styled_btn(sc("Quiz Me On This Lecture (3 Polls)"), callback_data=f"ytquiz:{vid}", style="success")]]
     )
     out = (
-        f"╭─ <b>{sc('YouTube Lecture Brief')}</b>\n"
-        f"│ <b>{esc(yt_info['title'])}</b> · <i>{esc(yt_info['author'])}</i>\n"
-        f"├─────────────────────\n"
+        f"<b>{sc('YouTube Lecture Brief')}</b>\n"
+        f"<b>{esc(yt_info['title'])}</b> · <i>{esc(yt_info['author'])}</i>\n"
+        f"──────────────────────\n"
         f"{md_to_tg_html(summary[:3400])}"
     )
-    await wait.edit_text(out, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+    await msg.reply_text(out, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
 
 
 async def _run_web_link_analysis(msg, user, url: str, user_note: str = "", is_group: bool = False) -> None:
     """Handle ANY direct link (webpage/question URL, direct image URL, or direct PDF URL) smartly."""
     user_row = db.upsert_user(user.id, user.username or "", user.full_name)
     stream = user_row.get("stream", "NEET/JEE")
-    wait = await msg.reply_text("Reading link & extracting question/notes...")
+    await _send_action(msg.get_bot(), msg.chat_id, ChatAction.TYPING)
     info = await fetch_url_context(url)
     if not info:
-        await wait.edit_text("Link open nahi ho paya (timeout ya site block). Question ka screenshot ya text bhej de — turant solve kar dunga.")
+        await msg.reply_text("Link open nahi ho paya (timeout ya site block). Question ka screenshot ya text bhej de — turant solve kar dunga.")
         return
 
     kind = info.get("kind")
     if kind == "error":
-        await wait.edit_text(
+        await msg.reply_text(
             f"Site ne direct access block kiya (<code>{esc(str(info.get('status')))}</code>). "
             "Screenshot ya question text paste kar de — seedha solve kar dunga.",
             parse_mode=ParseMode.HTML,
@@ -1059,27 +1054,27 @@ async def _run_web_link_analysis(msg, user, url: str, user_note: str = "", is_gr
 
     if kind == "image":
         ans = await solve_photo_doubt(info["bytes"], caption=user_note, stream=stream)
-        await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
+        await msg.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
         return
 
     if kind == "pdf":
         ans = await solve_pdf_doubt(info["bytes"], caption=user_note, stream=stream)
         out = (
-            f"<b>{sc('PDF LINK ANALYSIS')}</b> · <i>{esc(info.get('title', 'document.pdf'))}</i>\n"
+            f"<b>{sc('PDF Analysis')}</b> · <i>{esc(info.get('title', 'document.pdf'))}</i>\n"
             f"──────────────────────\n"
             f"{md_to_tg_html(ans[:3400])}"
         )
-        await wait.edit_text(out, parse_mode=ParseMode.HTML)
+        await msg.reply_text(out, parse_mode=ParseMode.HTML)
         return
 
     # Webpage / Q&A link (Toppr, Doubtnut, Vedantu, Sarthaks, PW, NCERT, Wikipedia, etc.)
     if not (info.get("text") or "").strip():
-        await wait.edit_text("Is page pe readable text nahi mila (JavaScript-only page). Question ka screenshot bhej de.")
+        await msg.reply_text("Is page pe readable text nahi mila (JavaScript-only page). Question ka screenshot bhej de.")
         return
 
     is_study, ans = await analyze_web_link(info, user_note=user_note, stream=stream, user_id=user.id, is_group=is_group)
     if not is_study:
-        await wait.edit_text(md_to_tg_html(ans[:1200]), parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        await msg.reply_text(md_to_tg_html(ans[:1200]), parse_mode=ParseMode.HTML, disable_web_page_preview=True)
         return
     cache_key = f"w{abs(hash(info['url'])) % 10**8}"
     _YT_QUIZ_CACHE[cache_key] = {"title": info.get("title") or info.get("domain", "Topic"), "stream": stream}
@@ -1087,42 +1082,44 @@ async def _run_web_link_analysis(msg, user, url: str, user_note: str = "", is_gr
         [[styled_btn(sc("Quiz Me On This Link (3 Polls)"), callback_data=f"ytquiz:{cache_key}", style="success")]]
     )
     out = (
-        f"╭─ <b>{sc('Link Analysis')}</b> · <i>{esc(info.get('domain', 'Web'))}</i>\n"
-        f"│ <b>{esc((info.get('title') or '')[:120])}</b>\n"
-        f"├─────────────────────\n"
+        f"<b>{sc('Link Analysis')}</b> · <i>{esc(info.get('domain', 'Web'))}</i>\n"
+        f"<b>{esc((info.get('title') or '')[:120])}</b>\n"
+        f"──────────────────────\n"
         f"{md_to_tg_html(ans[:3400])}"
     )
-    await wait.edit_text(out, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+    await msg.reply_text(out, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
 
 
 async def pdf_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Solve uploaded PDF question papers / notes in DM (non-/import)."""
+    """Read, solve, or summarize ANY uploaded PDF (up to 18 MB) in DM or Groups."""
     msg = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
     if not msg or not msg.document or not user or not chat:
         return
     fname = (msg.document.file_name or "").lower()
+    mime_t = (msg.document.mime_type or "").lower()
     caption = (msg.caption or "").strip()
     if caption.lower().startswith("/import"):
         return
-    if not fname.endswith(".pdf"):
+    if not (fname.endswith(".pdf") or mime_t == "application/pdf"):
         return
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
         is_reply = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
-        if not (is_reply or "kai" in caption.lower() or "solve" in caption.lower()):
+        cap_l = caption.lower()
+        if not (is_reply or any(k in cap_l for k in ("kai", "solve", "read", "explain", "notes", "summary", "samjha", "pdf", "doubt"))):
             return
     if not await _check_access(update, context):
         return
-    if msg.document.file_size and msg.document.file_size > 10 * 1024 * 1024:
-        await msg.reply_text("PDF 10 MB se bada hai. Relevant page ka screenshot bhej de — turant solve kar dunga.")
+    if msg.document.file_size and msg.document.file_size > 18 * 1024 * 1024:
+        await msg.reply_text("PDF 18 MB se bada hai — relevant pages split karke ya screenshot bhej de, turant solve kar dunga.")
         return
     user_row = db.upsert_user(user.id, user.username or "", user.full_name)
-    wait = await msg.reply_text("Reading PDF...")
+    await _send_action(context.bot, chat.id, ChatAction.TYPING)
     tg_file = await msg.document.get_file()
     pdf_bytes = bytes(await tg_file.download_as_bytearray())
     ans = await solve_pdf_doubt(pdf_bytes, caption=caption, stream=user_row.get("stream", "NEET/JEE"))
-    await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
+    await msg.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
 
 async def yt_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1149,14 +1146,13 @@ async def genquiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     subject = normalize_subject(context.args[0], fallback="Physics")
     topic = " ".join(context.args[1:]).strip()
     exam = "NEET" if subject == "Biology" else ("JEE" if subject == "Mathematics" else "NEET/JEE")
-    wait = await update.effective_message.reply_text(f"Generating NTA {subject} questions on {esc(topic)}...", parse_mode=ParseMode.HTML)
+    await _send_action(context.bot, update.effective_chat.id, ChatAction.TYPING)
     qs = await generate_ai_questions(topic=topic, subject=subject, exam=exam, count=3)
     if not qs:
-        await wait.edit_text("Fresh question engine abhi busy hai — 10 second baad dubara try kar, ya `/quiz` se instant poll laga!")
+        await update.effective_message.reply_text("Fresh question engine abhi busy hai — 10 second baad dubara try kar, ya /quiz se instant poll laga!")
         return
     db.add_custom_questions(qs, added_by=update.effective_user.id if update.effective_user else 0)
     engine.reload()
-    await wait.delete()
     track = "JEE" if subject == "Mathematics" else "NEET"
     chat_cfg = db.get_chat(update.effective_chat.id) or {}
     timer_sec = int(chat_cfg.get("poll_timer") or 0) if update.effective_chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 0
@@ -1204,15 +1200,14 @@ def _format_group_leaderboard_text(chat_id: int, track: str = "ALL") -> str:
         cname = " ".join((r.get("full_name") or "Aspirant").split()).strip() or "Aspirant"
         mention = f'<a href="tg://user?id={uid}">{esc(cname)}</a>'
         lines.append(
-            f"│ <b>#{i}</b> {mention} — <code>{r['nta_score']} pts</code>\n"
-            f"│    ✓ {r['correct_ans']} · ✗ {r['wrong_ans']} · Global #{g_rank or '-'} · Daily #{d_rank or '-'}"
+            f"<b>#{i}</b> {mention} — <code>{r['nta_score']} pts</code>\n"
+            f"   ✓ {r['correct_ans']} · ✗ {r['wrong_ans']} · Global #{g_rank or '-'} · Daily #{d_rank or '-'}"
         )
-    body = "\n".join(lines) if lines else "│ <i>No scores recorded on this track yet.</i>"
+    body = "\n".join(lines) if lines else "<i>No scores recorded on this track yet.</i>"
     return (
-        f"╭─ <b>{sc(title)}</b>\n"
-        f"├─────────────────────\n"
-        f"{body}\n"
-        f"╰─────────────────────"
+        f"<b>{sc(title)}</b>\n"
+        f"──────────────────────\n"
+        f"{body}"
     )
 
 
@@ -1783,12 +1778,28 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
 
         # 2b) Reply to ANY captionless photo in GC asking "ye kaise hoga?" / "solve"
         if replied and replied.photo and any(k in lower for k in ("samjha", "solve", "kaise", "doubt", "ans", "explain", "how", "?")):
-            wait = await msg.reply_text("Reading image...")
+            await _send_action(context.bot, chat.id, ChatAction.TYPING)
             tg_file = await replied.photo[-1].get_file()
             img_bytes = bytes(await tg_file.download_as_bytearray())
             u_row = db.get_user(user.id) or {}
             ans = await solve_photo_doubt(img_bytes, caption=text, stream=u_row.get("stream", "NEET/JEE"))
-            await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
+            await msg.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
+            return
+
+        # 2c) Reply to ANY PDF document in GC asking KAI to read/solve/explain it
+        if replied and replied.document and (
+            (replied.document.file_name or "").lower().endswith(".pdf")
+            or (replied.document.mime_type or "").lower() == "application/pdf"
+        ):
+            if replied.document.file_size and replied.document.file_size > 18 * 1024 * 1024:
+                await msg.reply_text("PDF 18 MB se bada hai — relevant pages split karke bhej de.")
+                return
+            await _send_action(context.bot, chat.id, ChatAction.TYPING)
+            tg_file = await replied.document.get_file()
+            pdf_bytes = bytes(await tg_file.download_as_bytearray())
+            u_row = db.get_user(user.id) or {}
+            ans = await solve_pdf_doubt(pdf_bytes, caption=text, stream=u_row.get("stream", "NEET/JEE"))
+            await msg.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
             return
 
     # Auto-detect YouTube lecture links in DM or when addressing KAI in GC
@@ -1796,21 +1807,20 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
     if chat.type == ChatType.PRIVATE and db.is_sudo(user.id):
         direct_pack = extract_sticker_pack_name(text)
         if direct_pack:
-            wait = await msg.reply_text(f"Importing sticker pack <code>{esc(direct_pack)}</code> into KAI Bank...", parse_mode=ParseMode.HTML)
+            await _send_action(context.bot, chat.id, ChatAction.TYPING)
             try:
                 saved, scanned, skipped = await import_sticker_pack(context.bot, direct_pack, max_stickers=30)
-                await wait.edit_text(
-                    f"╭─ <b>{sc('Sticker Pack Imported')}</b>\n"
-                    f"├─────────────────────\n"
-                    f"│ <b>Pack:</b> <a href=\"https://t.me/addstickers/{esc(direct_pack)}\">{esc(direct_pack)}</a>\n"
-                    f"│ <b>Saved:</b> <code>{saved}/{scanned}</code>  ·  <b>Skipped:</b> <code>{skipped}</code>\n"
-                    f"│ <b>Total Bank:</b> <code>{len(db.get_sticker_bank())} stickers</code>\n"
-                    f"╰─────────────────────",
+                await msg.reply_text(
+                    f"<b>{sc('Sticker Pack Imported')}</b>\n"
+                    f"──────────────────────\n"
+                    f"<b>Pack:</b> <a href=\"https://t.me/addstickers/{esc(direct_pack)}\">{esc(direct_pack)}</a>\n"
+                    f"<b>Saved:</b> <code>{saved}/{scanned}</code> · <b>Skipped:</b> <code>{skipped}</code>\n"
+                    f"<b>Total Bank:</b> <code>{len(db.get_sticker_bank())} stickers</code>",
                     parse_mode=ParseMode.HTML,
                     disable_web_page_preview=True,
                 )
             except Exception as exc:
-                await wait.edit_text(f"Pack import failed: <code>{esc(str(exc)[:180])}</code>", parse_mode=ParseMode.HTML)
+                await msg.reply_text(f"Pack import failed: <code>{esc(str(exc)[:180])}</code>", parse_mode=ParseMode.HTML)
             return
 
     if extract_youtube_id(text):
@@ -1841,21 +1851,13 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
             if subj == "JEE":
                 subj = "Physics"
         exam = "JEE" if subj == "Mathematics" else ("NEET" if subj == "Biology" else (stream if stream in ("NEET", "JEE") else "NEET/JEE"))
-        wait = await msg.reply_text(
-            f"Generating <b>{cnt}</b> fresh NTA/PW/Allen-level <b>{esc(subj)}</b> MCQs on <b>{esc(topic)}</b>...",
-            parse_mode=ParseMode.HTML,
-        )
+        await _send_action(context.bot, chat.id, ChatAction.TYPING)
         qs = await generate_ai_questions(topic=topic, subject=subj, exam=exam, count=cnt)
         if not qs:
-            await wait.edit_text("Abhi fresh questions generate nahi ho paye — bank se quiz bhej raha hoon.")
             await send_quiz_poll_to_chat(bot=context.bot, chat_id=chat.id, stream=stream, subject=subj)
             return
         db.add_custom_questions(qs, added_by=user.id)
         engine.reload()
-        try:
-            await wait.delete()
-        except TelegramError:
-            pass
         chat_cfg = db.get_chat(chat.id) or {}
         timer_sec = int(chat_cfg.get("poll_timer") or 0) if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 0
         for i, q in enumerate(qs, 1):
@@ -1980,6 +1982,8 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
         try:
             fid = await pick_smart_sticker(chat.id, text, clean_ans, cooldown_sec=45)
             if fid:
+                await _send_action(context.bot, chat.id, ChatAction.CHOOSE_STICKER)
+                await asyncio.sleep(0.65)
                 await msg.reply_sticker(sticker=fid)
         except Exception:
             pass
