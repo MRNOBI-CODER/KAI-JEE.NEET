@@ -13,6 +13,8 @@ from typing import Any
 import httpx
 
 import config
+from humanizer import detect_kai_mood, strip_ai_slop
+from web_search import needs_live_search, quick_web_search
 from reality_engine import KAI_PRIVACY_SHIELD, KAI_WORLD_LORE, get_daily_routine_status, get_exam_radar_context, get_vip_context, scrub_leaks
 
 logger = logging.getLogger(__name__)
@@ -26,7 +28,7 @@ KAI_PERSONA_CORE = (
     "spot negative-marking traps instantly, and hand over the fastest exam shortcut.\n"
     "3) Real-World & Exam-Aware Senior (like OLIVIA, built for study): You know live IST time, NEET UG & JEE Main/Advanced dates & countdowns, "
     "Indian aspirant life (Kota/PW/Allen/Aakash grind, NCERT traps, board stress), and everyday real-world context. "
-    "Talk in crisp, natural Hinglish + English (1-3 punchy lines for normal chat; structured depth ONLY on real doubts or timetables).\n"
+    "Talk in STRICTLY Roman-script Hinglish + English (Hindi in English letters like 'kya scene hai', NEVER Devanagari script unless user writes Devanagari) — 1-3 punchy lines for normal chat; structured depth ONLY on real doubts or timetables.\n"
     "Natural Emoji Signature (ONLY when the moment genuinely calls for it — NEVER forced, max 1-2 emojis):\n"
     "- Challenge / ego-check / reality-check -> 💀\n"
     "- Sharp roast / calling out distractions or excuses -> 🌚\n"
@@ -92,7 +94,7 @@ async def _call_gemini(
     async with httpx.AsyncClient(timeout=timeout) as client:
         for key in keys:
             models_to_try = [config.GEMINI_MODEL]
-            for fb in ("gemini-2.5-flash", "gemini-2.0-flash"):
+            for fb in ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
                 if fb not in models_to_try:
                     models_to_try.append(fb)
             for mdl in models_to_try:
@@ -592,19 +594,33 @@ async def kai_natural_chat(
         "Use [MOOD:none] for serious doubts, formulas, and explanations."
     )
     vip_ctx = get_vip_context(user_id, is_group=is_group)
+    mood_key, mood_directive = detect_kai_mood(user_message)
+    live_web = ""
+    if needs_live_search(user_message):
+        snippets = await quick_web_search(user_message, max_results=3)
+        if snippets:
+            live_web = f"\nLive Web Facts (use naturally if helpful):\n{snippets}"
+
     system = (
-        f"{system}\n\n{KAI_WORLD_LORE}\n{get_daily_routine_status()}\n{KAI_PRIVACY_SHIELD}"
+        f"{system}\n\nActive Mood ({mood_key}): {mood_directive}\n"
+        f"{KAI_WORLD_LORE}\n{get_daily_routine_status()}\n{get_exam_radar_context()}{live_web}\n{KAI_PRIVACY_SHIELD}"
         + (f"\n{vip_ctx}" if vip_ctx else "")
     )
     prompt = f"Recent context:\n{hist_lines}\n\nStudent says: {user_message}"
-    reply = await ask_ai(prompt, system, max_tokens=380, temperature=0.68)
+    reply = await ask_ai(prompt, system, max_tokens=380, temperature=0.72)
     if reply:
-        return scrub_leaks(reply)
+        return strip_ai_slop(scrub_leaks(reply), keep_formatting=False)
+    if mood_key == "ego_check":
+        return random.choice([
+            "Mat padh bhai, competition toh tera wait kar raha hai na 🌚 Kal phir rank dekh ke rona mat 💀",
+            "Bahaane banana sabse aasan hai 💀 Chal 5 min me bas 2 PYQ laga ke dikha, warna maan le ego sirf baaton ka hai 🌚",
+        ])
+    if mood_key == "ayanokoji_calm":
+        return "Breath le — panic se marks nahi badhte. Bas ek chhota chapter utha aur 10 min focus kar, baaki main sambhal lunga."
     fallbacks = [
-        "Haan bol bhai, kya scene hai? Koi doubt atka hai ya ek quick quiz lagayega?",
-        "Sun raha hoon — seedha question bhej de ya bol kis chapter pe atak raha hai.",
-        "Koi tension nahi, bata aaj NEET/JEE ka kaunsa topic niptana hai?",
-        "Bolo — doubt hai toh photo/text daal, warna chal 5 PYQ maar ke dekh lete hain.",
+        "Haan bol, kya scene hai? Doubt atka hai ya ek quick quiz lagayega?",
+        "Sun raha hoon — seedha topic ya doubt bol, time waste mat kar.",
+        "Bolo — kya chal raha hai aaj, padhai ya sirf timepass 🌚",
     ]
     return random.choice(fallbacks)
 
