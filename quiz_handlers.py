@@ -21,6 +21,9 @@ from ai_engine import (
     diagnose_performance,
     generate_ai_questions,
     generate_dm_start_warning,
+    generate_formula_sheet,
+    generate_revision_capsule,
+    generate_study_timetable,
     generate_group_entry_declaration,
     kai_natural_chat,
     solve_doubt,
@@ -470,6 +473,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"├─────────────────────\n"
         f"│ <b>{sc('AI Mentor & Multimodal')}</b>\n"
         "│ • <code>/ask &lt;doubt&gt;</code> — Concept + exam trick\n"
+        "│ • <code>/formula &lt;topic&gt;</code> · <code>/revision</code> · <code>/timetable [hrs]</code>\n"
+        "│ • <code>/exams</code> — Live NEET &amp; JEE Countdown Radar\n"
         "│ • <code>/genquiz &lt;subject&gt; &lt;topic&gt;</code> — Fresh PW/Allen polls\n"
         "│ • <code>/yt &lt;url&gt;</code> — Smart Lecture Notes + Quiz\n"
         "│ • Drop any <b>Photo</b>, <b>PDF</b>, <b>Voice</b>, <b>Link</b>, or reply to a poll\n"
@@ -500,6 +505,90 @@ async def exams_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"╰─────────────────────"
     )
     await update.effective_message.reply_text(out, parse_mode=ParseMode.HTML)
+
+
+
+
+async def formula_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Instant Formula & NCERT Trap Cheat Sheet for any NEET/JEE chapter."""
+    if not await _check_access(update, context):
+        return
+    msg = update.effective_message
+    user = update.effective_user
+    if not msg or not user:
+        return
+    topic = " ".join(context.args).strip() if context.args else ""
+    if not topic:
+        await msg.reply_text("Usage: <code>/formula Ray Optics</code> ya <code>/formula Thermodynamics</code>", parse_mode=ParseMode.HTML)
+        return
+    u = db.upsert_user(user.id, user.username or "", user.full_name)
+    wait = await msg.reply_text(f"Building formula cheat sheet for <b>{esc(topic)}</b>...", parse_mode=ParseMode.HTML)
+    sheet = await generate_formula_sheet(topic, stream=u.get("stream", "NEET/JEE"))
+    out = (
+        f"╭─ <b>{sc('Formula & Trap Sheet')}</b> · <code>{esc(topic[:40])}</code>\n"
+        f"├─────────────────────\n"
+        f"{md_to_tg_html(sheet[:3400])}\n"
+        f"╰─────────────────────"
+    )
+    await wait.edit_text(out, parse_mode=ParseMode.HTML)
+
+
+async def timetable_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Personalized NEET/JEE daily timetable anchored to the student's weak chapters."""
+    if not await _check_access(update, context):
+        return
+    msg = update.effective_message
+    user = update.effective_user
+    if not msg or not user:
+        return
+    u = db.upsert_user(user.id, user.username or "", user.full_name)
+    hours = 8
+    stream = u.get("stream", "NEET")
+    for a in (context.args or []):
+        if a.isdigit():
+            hours = max(3, min(16, int(a)))
+        elif a.upper() in ("NEET", "JEE"):
+            stream = a.upper()
+    mem = db.get_student_memory_context(user.id)
+    wait = await msg.reply_text(f"Building your {hours}h {stream} battle timetable...")
+    plan = await generate_study_timetable(hours, stream, mem.get("weak_chapters") or [])
+    out = (
+        f"╭─ <b>{sc('KAI • Battle Timetable')}</b> · <code>{hours}h {stream}</code>\n"
+        f"├─────────────────────\n"
+        f"{md_to_tg_html(plan[:3400])}\n"
+        f"╰─────────────────────"
+    )
+    await wait.edit_text(out, parse_mode=ParseMode.HTML)
+
+
+async def revision_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """5-Minute Rapid Revision Sniper targeting the student's #1 weak chapter."""
+    if not await _check_access(update, context):
+        return
+    msg = update.effective_message
+    user = update.effective_user
+    if not msg or not user:
+        return
+    u = db.upsert_user(user.id, user.username or "", user.full_name)
+    mem = db.get_student_memory_context(user.id)
+    custom = " ".join(context.args).strip() if context.args else ""
+    weak = mem.get("weak_chapters") or []
+    target_ch = custom or (weak[0] if weak else ("Cell Cycle and Cell Division" if u.get("stream") == "NEET" else "Kinematics"))
+    wait = await msg.reply_text(f"Loading 5-min revision sniper for <b>{esc(target_ch)}</b>...", parse_mode=ParseMode.HTML)
+    capsule = await generate_revision_capsule(target_ch, stream=u.get("stream", "NEET/JEE"))
+    ckey = f"rev{abs(hash(target_ch)) % 10**7}"
+    _YT_QUIZ_CACHE[ckey] = {"title": target_ch, "stream": u.get("stream", "NEET")}
+    kb = InlineKeyboardMarkup(
+        [[styled_btn(sc("Drill This Chapter (3 Polls)"), callback_data=f"ytquiz:{ckey}", style="success")]]
+    )
+    out = (
+        f"╭─ <b>{sc('5-Min Revision Sniper')}</b>\n"
+        f"│ <b>Target:</b> <code>{esc(target_ch[:60])}</code>\n"
+        f"├─────────────────────\n"
+        f"{md_to_tg_html(capsule[:3300])}\n"
+        f"╰─────────────────────"
+    )
+    await wait.edit_text(out, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 async def _dispatch_track_poll(update: Update, context: ContextTypes.DEFAULT_TYPE, forced_track: str | None = None, pyq_only: bool = False) -> None:
@@ -1070,7 +1159,7 @@ async def genquiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await wait.delete()
     track = "JEE" if subject == "Mathematics" else "NEET"
     chat_cfg = db.get_chat(update.effective_chat.id) or {}
-    timer_sec = int(chat_cfg.get("poll_timer", 60)) if update.effective_chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 60
+    timer_sec = int(chat_cfg.get("poll_timer") or 0) if update.effective_chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 0
     for i, q in enumerate(qs, 1):
         poll_kwargs = dict(
             chat_id=update.effective_chat.id,
@@ -1409,7 +1498,7 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
             await query.message.reply_text("Fresh quiz generator abhi busy hai — thodi der baad tap kar ya `/quiz` use kar le.")
             return
         chat_cfg = db.get_chat(query.message.chat_id) or {}
-        timer_sec = int(chat_cfg.get("poll_timer", 45)) if query.message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 45
+        timer_sec = int(chat_cfg.get("poll_timer") or 0) if query.message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 0
         for i, q in enumerate(qs, 1):
             pk = dict(
                 chat_id=query.message.chat_id,
@@ -1768,7 +1857,7 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
         except TelegramError:
             pass
         chat_cfg = db.get_chat(chat.id) or {}
-        timer_sec = int(chat_cfg.get("poll_timer", 45)) if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 0
+        timer_sec = int(chat_cfg.get("poll_timer") or 0) if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 0
         for i, q in enumerate(qs, 1):
             pk = dict(
                 chat_id=chat.id,
