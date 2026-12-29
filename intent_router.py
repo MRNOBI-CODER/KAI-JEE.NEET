@@ -30,7 +30,7 @@ _STICKER_REPLIES: dict[str, list[str]] = {
         "Comedian baad me banna, pehle aaj ka target khatam kar.",
     ],
     "fire": [
-        "Energy solid hai. Ab isko +4 me convert karke dikha.",
+        "Energy solid hai. Ab isko continuous +1 streak me convert karke dikha.",
         "Fire tabhi maana jayega jab 5-streak lagayega.",
     ],
     "angry": [
@@ -166,12 +166,27 @@ def detect_intent(text: str) -> tuple[str | None, dict[str, Any]]:
         cnt = _extract_count(clean, default=10, max_val=30)
         return "mock", {"subject": subject, "count": cnt, "stream": stream}
 
-    # 9) PYQ / Quiz Launch (e.g., "physics ke 10 pyq chala de")
-    if re.search(r"\b(pyq|pyqs|quiz|poll|polls|sawal|question|questions)\b", clean) and re.search(
-        r"\b(chala|start|de|bhej|laga|lagao|kar|shuru|puch|pooch|launch|run|begin)\b", clean
+    # 9) PYQ / Quiz / Fresh Question Generation (e.g., "cell biology ke 5 questions bnao", "pw level physics mcq do")
+    if re.search(r"\b(pyq|pyqs|quiz|poll|polls|sawal|question|questions|mcq|mcqs|dpp)\b", clean) and re.search(
+        r"\b(chala|start|de|do|dedo|bhej|bhejo|laga|lagao|kar|karo|shuru|puch|pooch|launch|run|begin|banao|bnao|banake|generate|give|send|chahiye)\b",
+        clean,
     ):
         is_pyq = bool(re.search(r"\b(pyq|pyqs)\b", clean))
-        cnt = _extract_count(clean, default=1, max_val=10)
+        cnt = _extract_count(clean, default=3 if re.search(r"\b(questions|mcqs|dpp|banao|bnao|banake|generate)\b", clean) else 1, max_val=8)
+        # Extract chapter/topic if user named a specific chapter/topic (e.g. "electrostatics ke 5 mcq do")
+        topic_clean = re.sub(
+            r"\b(neet|jee|bio|biology|phy|physics|chem|chemistry|math|maths|mathematics|pw|allen|aakash|nta|latest|level|ke|ki|ka|pe|par|on|of|for|some|more|fresh|new|pyq|pyqs|quiz|poll|polls|sawal|question|questions|mcq|mcqs|dpp|chala|start|de|do|dedo|bhej|bhejo|laga|lagao|kar|karo|shuru|puch|pooch|launch|run|begin|banao|bnao|banake|generate|give|send|me|mujhe|chahiye|plz|please|bhai|\d+)\b",
+            " ",
+            clean,
+        )
+        topic_clean = " ".join(topic_clean.split()).strip(" ,.-?!")
+        if len(topic_clean) >= 3 or re.search(r"\b(pw|allen|aakash|latest|fresh|new|banao|bnao|banake|generate|dpp)\b", clean):
+            return "gen_questions", {
+                "subject": subject,
+                "topic": topic_clean or (subject if subject != "ALL" else "High-Yield NEET/JEE"),
+                "count": max(1, min(6, cnt)),
+                "stream": stream,
+            }
         return ("pyq" if is_pyq else "quiz"), {
             "subject": subject,
             "count": cnt,
