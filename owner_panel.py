@@ -15,7 +15,7 @@ from database import db
 from logger_utils import send_log
 from question_engine import engine
 from sticker_brain import import_sticker_pack, learn_single_sticker
-from ui_helpers import esc, sc, styled_btn
+from ui_helpers import safe_edit_msg, esc, sc, styled_btn
 
 logger = logging.getLogger(__name__)
 
@@ -165,27 +165,27 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     if action == "sticker_bank":
         txt, kb = _sticker_bank_view()
-        await query.message.edit_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+        await safe_edit_msg(query.message, txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
         return
 
     if action == "sb_toggle_auto":
         db.set_auto_learn_stickers(not db.get_auto_learn_stickers())
         txt, kb = _sticker_bank_view()
-        await query.message.edit_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+        await safe_edit_msg(query.message, txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
         return
 
     if action == "sb_clear_auto":
         removed = db.clear_smart_stickers(source_only="auto")
         await query.answer(f"Cleared {removed} auto-learned stickers.", show_alert=True)
         txt, kb = _sticker_bank_view()
-        await query.message.edit_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+        await safe_edit_msg(query.message, txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
         return
 
     if action == "sb_clear_all":
         removed = db.clear_smart_stickers(source_only=None)
         await query.answer(f"Cleared all {removed} stickers from bank.", show_alert=True)
         txt, kb = _sticker_bank_view()
-        await query.message.edit_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+        await safe_edit_msg(query.message, txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
         return
 
     if action == "sb_import_pack":
@@ -220,7 +220,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             [styled_btn(sc("Add Chill OK"), callback_data="own:mood_add:chill_ok"), styled_btn(sc("Add Laugh"), callback_data="own:mood_add:laugh")],
             [styled_btn(sc("Back"), callback_data="own:back")],
         ])
-        await query.message.edit_text(
+        await safe_edit_msg(query.message, 
             f"<b>{sc('MOOD STICKER BUCKETS')}</b>\n──────────────────────\n" + "\n".join(lines) + "\n\n<i>Tap a mood below and send a sticker to tag it directly.</i>",
             parse_mode=ParseMode.HTML,
             reply_markup=kb,
@@ -228,7 +228,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     if action == "back":
-        await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        await safe_edit_msg(query.message, _owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
 
     if action.startswith("mood_add:"):
@@ -241,7 +241,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     if action == "live_check":
-        await query.message.edit_text(f"<code>{sc('Testing Gemini, Groq, MongoDB & Logger...')}</code>", parse_mode=ParseMode.HTML)
+        await safe_edit_msg(query.message, f"<code>{sc('Testing Gemini, Groq, MongoDB & Logger...')}</code>", parse_mode=ParseMode.HTML)
         ai_res = await check_ai_providers()
         ai_lines = "\n".join(f"• <b>{esc(k)}:</b> <code>{esc(v)}</code>" for k, v in ai_res.items())
         mem_status = "MongoDB Cloud ✅" if db.mongo.enabled else "SQLite Local ⚠️ (DNS/URI check)"
@@ -264,7 +264,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             f"• <b>Questions:</b> <b>{qc['Total']}</b> (Bio {qc.get('Biology',0)} | Chem {qc.get('Chemistry',0)} | Phy {qc.get('Physics',0)} | Maths {qc.get('Mathematics',0)})\n"
             f"• <b>Users / Groups:</b> {stats['users']} / {stats['chats']} (Auto ON: {stats['auto_chats']})"
         )
-        await query.message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        await safe_edit_msg(query.message, text, parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
 
     if action == "logger_menu":
@@ -284,7 +284,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 [styled_btn(sc("Back to Owner Panel"), callback_data="own:back_home")],
             ]
         )
-        await query.message.edit_text(
+        await safe_edit_msg(query.message, 
             f"<b>{sc('KAI • LOGGER SETTINGS')}</b>\n"
             f"──────────────────────\n"
             f"• <b>Logger Group ID:</b> <code>{log_id or 'OFF'}</code>\n"
@@ -298,13 +298,13 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if action == "clear_logger":
         db.set_setting("logger_id", "0")
         await query.answer("Logger ID cleared.", show_alert=True)
-        await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        await safe_edit_msg(query.message, _owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
 
     if action == "clear_logger_pic":
         db.delete_setting("logger_pic")
         await query.answer("Logger Pic cleared.", show_alert=True)
-        await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        await safe_edit_msg(query.message, _owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
 
     if action == "test_log":
@@ -313,7 +313,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     if action == "back_home":
-        await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        await safe_edit_msg(query.message, _owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
 
     if action == "set_logger_pic":
@@ -336,22 +336,22 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             f"• Reaction Pools: +1 Stickers/GIFs ({len(db.get_media_pool('stickers_right')) + len(db.get_media_pool('gifs_right'))}) | "
             f"-1 ({len(db.get_media_pool('stickers_wrong')) + len(db.get_media_pool('gifs_wrong'))})"
         )
-        await query.message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        await safe_edit_msg(query.message, text, parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
 
     if action == "toggle_maint":
         db.set_setting("maintenance", "0" if db.is_maintenance() else "1")
-        await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        await safe_edit_msg(query.message, _owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
 
     if action == "clear_fsub":
         db.set_setting("force_sub", "OFF")
-        await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        await safe_edit_msg(query.message, _owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
 
     if action == "sudo_list":
         lines = "\n".join(f"• <code>{uid}</code>" for uid in db.list_sudos()) or "None"
-        await query.message.edit_text(
+        await safe_edit_msg(query.message, 
             f"<b>{sc('SUDO ADMINISTRATORS')}</b>\n{lines}\n\n"
             f"Manage via <code>/addsudo USER_ID</code> and <code>/delsudo USER_ID</code>.",
             parse_mode=ParseMode.HTML,
@@ -360,7 +360,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     if action == "import_help":
-        await query.message.edit_text(
+        await safe_edit_msg(query.message, 
             f"<b>{sc('QUIZ PACK UPLOAD')}</b>\n\n"
             "Send any <code>.json</code> or <code>.jsonl</code> dataset file in DM with caption "
             "<code>/import</code> to merge questions live into KAI.\n\n"
