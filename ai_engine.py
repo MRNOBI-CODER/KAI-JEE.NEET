@@ -287,6 +287,74 @@ async def analyze_youtube_lecture(yt_info: dict[str, Any], stream: str = "NEET/J
     return f"Lecture detected: {title} ({author}). Configure GEMINI_API_KEYS or GROQ_API_KEYS to unlock full AI notes."
 
 
+async def analyze_web_link(
+    web_info: dict[str, Any],
+    user_note: str = "",
+    stream: str = "NEET/JEE",
+    user_id: int | None = None,
+    is_group: bool = False,
+) -> str:
+    """Read any direct webpage/question URL (Toppr, Doubtnut, Vedantu, NCERT, PW, etc.) and answer smartly as KAI."""
+    title = web_info.get("title") or web_info.get("domain") or "Web Link"
+    domain = web_info.get("domain") or ""
+    body = (web_info.get("text") or "").strip()
+    vip_ctx = get_vip_context(user_id, is_group=is_group)
+
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"You are analyzing a direct web link shared by a {stream} aspirant.\n"
+        "SMART MODE:\n"
+        "- If the page contains a specific NEET/JEE question or MCQ: state the exact Final Answer clearly first, "
+        "then give the crisp step-by-step concept/derivation and the fastest exam shortcut / NTA trap to avoid.\n"
+        "- If the page is an article/notes/NCERT topic: give 3-5 high-yield bullets, must-remember formulas/facts, and 1 common NTA trap.\n"
+        "- Keep it crisp, scannable, under 260 words, natural English/Hinglish. No raw LaTeX backslashes.\n"
+        f"{KAI_PRIVACY_SHIELD}" + (f"\n{vip_ctx}" if vip_ctx else "")
+    )
+    prompt = (
+        f"URL: {web_info.get('url')}\n"
+        f"Site: {domain} | Title: {title}\n"
+        + (f"Student note: {user_note}\n" if user_note else "")
+        + f"Extracted Page Content:\n{body[:8200]}"
+    )
+    res = await ask_ai(prompt, system, max_tokens=780, temperature=0.32)
+    if res:
+        return scrub_leaks(res)
+    return f"Page read ({title}), lekin AI keys respond nahi kar rahi. `/owner` me Live AI Status check karo."
+
+
+async def solve_pdf_doubt(
+    pdf_bytes: bytes,
+    caption: str = "",
+    stream: str = "NEET/JEE",
+) -> str:
+    """Solve questions or summarize a direct PDF link / uploaded PDF (Gemini inline PDF + pypdf fallback)."""
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"Solve or summarize this {stream} PDF document clearly in natural English/Hinglish.\n"
+        "If the student asked for a specific question number in caption, solve that exact question first. "
+        "Otherwise solve the main visible questions step-by-step with final answers + exam shortcuts. "
+        "Keep it crisp and scannable, no raw LaTeX backslashes."
+    )
+    prompt = caption.strip() or "Is PDF ke NEET/JEE questions / key concepts ko crisp step-by-step solve aur explain kar do."
+    res = await _call_gemini(prompt, system, inline_bytes=pdf_bytes, inline_mime="application/pdf", max_tokens=950, temperature=0.3)
+    if res:
+        return scrub_leaks(res)
+
+    # Fallback: extract text via pypdf if installed and route through Groq/OpenAI
+    try:
+        import io
+        from pypdf import PdfReader
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        extracted = "\n".join((p.extract_text() or "") for p in reader.pages[:6]).strip()
+        if extracted:
+            res2 = await ask_ai(f"{prompt}\n\nPDF Text:\n{extracted[:8000]}", system, max_tokens=850, temperature=0.3)
+            if res2:
+                return scrub_leaks(res2)
+    except Exception:
+        pass
+    return "PDF analyze karne ke liye valid GEMINI_API_KEY (ya readable text PDF) chahiye."
+
+
 async def kai_natural_chat(
     user_message: str,
     student_mem: dict[str, Any],
@@ -340,6 +408,73 @@ async def kai_natural_chat(
         "Bolo — doubt hai toh photo/text daal, warna chal 5 PYQ maar ke dekh lete hain.",
     ]
     return random.choice(fallbacks)
+
+
+async def reply_to_sticker_with_vision(
+    sticker_bytes: bytes | None,
+    mime: str,
+    emoji: str | None,
+    set_name: str | None,
+    student_mem: dict[str, Any],
+    user_id: int | None = None,
+    is_group: bool = False,
+    is_gif: bool = False,
+) -> str:
+    """OLIVIA-style 1-call Gemini Vision sticker/GIF reader tailored strictly to KAI's serious topper identity."""
+    kind = "GIF" if is_gif else "sticker"
+    emoji_hint = (emoji or "").strip()
+    pack_hint = (set_name or "").strip()
+    hist_lines = "\n".join(
+        f"{m['role']}: {m['content']}" for m in (student_mem.get("chat_history") or [])[-6:]
+    )
+    identity_line = (
+        f"Student: {student_mem.get('full_name', 'Aspirant')} | "
+        f"Track: {student_mem.get('stream', 'NEET')} | Streak: {student_mem.get('streak_days', 1)}d | "
+        f"Weak: {', '.join(student_mem.get('weak_chapters') or ['none'])}"
+    )
+    vip_ctx = get_vip_context(user_id, is_group=is_group)
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"{identity_line}\n"
+        "The user just sent a Telegram sticker/GIF instead of text.\n"
+        "CRITICAL PERSONALITY RULES FOR STICKER/GIF REPLIES:\n"
+        "- Look closely at what is ACTUALLY shown in the sticker/GIF (expression, character, text written on it, mood, meme).\n"
+        "- Respond naturally in 1-2 short, crisp lines in English/Hinglish as KAI (a sharp, grounded NEET/JEE topper senior with Jinpachi Ego clarity + Ayanokoji composure).\n"
+        "- You are NOT a casual fun-chatting/flirty bot. Do NOT use cringe lines ('cute sticker', 'haha funny sticker', excessive emojis) and do NOT spam or preach like a robot.\n"
+        "- Acknowledge the exact vibe/expression of the sticker naturally like a real senior friend, and if it fits, drop a subtle, grounded nudge back to focus/study or ask what doubt/topic they're working on.\n"
+        "- Never mention 'I can see your sticker' or 'as an AI'. Keep it under 28 words.\n\n"
+        f"{KAI_WORLD_LORE}\n{get_daily_routine_status()}\n{KAI_PRIVACY_SHIELD}"
+        + (f"\n{vip_ctx}" if vip_ctx else "")
+    )
+    meta_hint = f"User sent a {kind}"
+    if emoji_hint:
+        meta_hint += f" (emoji: {emoji_hint})"
+    if pack_hint:
+        meta_hint += f" from pack '{pack_hint}'"
+    prompt = (
+        (f"Recent chat:\n{hist_lines}\n\n" if hist_lines else "")
+        + f"[{meta_hint}. React naturally to what you see in it in KAI's calm, sharp senior voice.]"
+    )
+
+    if sticker_bytes and config.GEMINI_API_KEYS:
+        res = await _call_gemini(
+            prompt,
+            system,
+            inline_bytes=sticker_bytes,
+            inline_mime=mime or "image/webp",
+            max_tokens=110,
+            temperature=0.65,
+        )
+        if res:
+            return scrub_leaks(res)
+
+    # Text fallback via AI router if vision unavailable
+    res = await ask_ai(prompt, system, max_tokens=100, temperature=0.65)
+    if res:
+        return scrub_leaks(res)
+
+    from intent_router import get_sticker_reply
+    return get_sticker_reply(emoji_hint)
 
 
 async def generate_dynamic_poll_reaction(
