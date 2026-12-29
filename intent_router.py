@@ -38,9 +38,9 @@ _STICKER_REPLIES: dict[str, list[str]] = {
         "Chill bhai, ego mujhse nahi apne negative marks se lada.",
     ],
     "default": [
-        "Acha sticker hai bhai 😂 bata aaj kya padhne ka mood hai?",
-        "Haha sahi hai — chal bol, koi doubt hai ya bas break pe hai?",
-        "Cute sticker yaar, par exam me ye nahi chalega 😉",
+        "Samajh gaya. Ab bata — koi doubt atka hai ya ek quick quiz lagayega?",
+        "Thik hai, break over. Kaunsa chapter revise kar raha hai aaj?",
+        "Noted. Seedha question ya topic bhej, wahi se start karte hain.",
     ],
 }
 
