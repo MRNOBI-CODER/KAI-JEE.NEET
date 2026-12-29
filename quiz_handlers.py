@@ -31,7 +31,9 @@ from owner_panel import handle_owner_input
 from pdf_report import generate_pdf_report
 from question_engine import engine, normalize_subject
 from roast_engine import send_gc_reaction
-from ui_helpers import accuracy_pct, esc, progress_bar, sc, styled_btn, truncate_poll_text
+from intent_router import detect_concept_misconception, detect_intent, extract_mood_tag
+from roast_engine import send_mood_sticker
+from ui_helpers import accuracy_pct, esc, md_to_tg_html, progress_bar, sc, styled_btn, truncate_poll_text
 
 logger = logging.getLogger(__name__)
 
@@ -232,13 +234,23 @@ async def bot_added_to_group_handler(update: Update, context: ContextTypes.DEFAU
         cfg = db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
         declaration = await generate_group_entry_declaration(chat.title or "this group")
         combined = f"{esc(declaration)}\n\n{_gc_setup_text(cfg)}"
+        welcome_media = db.get_welcome_media()
         try:
-            sent_msg = await context.bot.send_message(
-                chat_id=chat.id,
-                text=combined,
-                parse_mode=ParseMode.HTML,
-                reply_markup=_gc_setup_keyboard(cfg),
-            )
+            if welcome_media:
+                sent_msg = await context.bot.send_photo(
+                    chat_id=chat.id,
+                    photo=welcome_media,
+                    caption=combined[:1020],
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=_gc_setup_keyboard(cfg),
+                )
+            else:
+                sent_msg = await context.bot.send_message(
+                    chat_id=chat.id,
+                    text=combined,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=_gc_setup_keyboard(cfg),
+                )
             try:
                 await context.bot.pin_chat_message(
                     chat_id=chat.id,
@@ -637,7 +649,7 @@ async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if user:
         db.append_student_chat(user.id, "user", doubt)
         db.append_student_chat(user.id, "kai", ans)
-    await wait.edit_text(esc(ans[:3800]), parse_mode=ParseMode.HTML)
+    await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
 
 async def photo_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -665,7 +677,7 @@ async def photo_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     tg_file = await msg.photo[-1].get_file()
     img_bytes = bytes(await tg_file.download_as_bytearray())
     ans = await solve_photo_doubt(img_bytes, caption=msg.caption or "", stream=user_row.get("stream", "NEET/JEE"))
-    await wait.edit_text(esc(ans[:3800]), parse_mode=ParseMode.HTML)
+    await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
 
 async def voice_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -688,7 +700,7 @@ async def voice_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     tg_file = await msg.voice.get_file()
     audio_bytes = bytes(await tg_file.download_as_bytearray())
     ans = await solve_voice_doubt(audio_bytes, stream=user_row.get("stream", "NEET/JEE"))
-    await wait.edit_text(esc(ans[:3800]), parse_mode=ParseMode.HTML)
+    await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
 
 async def video_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -718,7 +730,7 @@ async def video_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     tg_file = await msg.video.get_file()
     vid_bytes = bytes(await tg_file.download_as_bytearray())
     ans = await solve_video_doubt(vid_bytes, caption=msg.caption or "", stream=user_row.get("stream", "NEET/JEE"))
-    await wait.edit_text(esc(ans[:3800]), parse_mode=ParseMode.HTML)
+    await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
 
 async def _run_youtube_analysis(msg, user, url_text: str) -> None:
@@ -1230,6 +1242,8 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     text = msg.text.strip()
     lower = text.lower()
+    db.upsert_user(user.id, user.username or "", user.full_name)
+    db.touch_user_activity(user.id, chat.id)
 
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
         if db.wake_sleeping_chat(chat.id):
@@ -1254,8 +1268,8 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
                 q_obj = engine.get_by_id(poll_meta["question_id"])
                 if q_obj and any(k in lower for k in ("samjha", "explain", "kaise", "why", "doubt", "sol", "trick", "how", "?")):
                     mem = db.get_student_memory_context(user.id)
-                    ans = await kai_natural_chat(text, mem, replied_poll=q_obj)
-                    await msg.reply_text(esc(ans[:3800]), parse_mode=ParseMode.HTML)
+                    ans, _ = extract_mood_tag(await kai_natural_chat(text, mem, replied_poll=q_obj))
+                    await msg.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
                     return
 
         # 2) Direct mention of KAI or reply to KAI's message
@@ -1263,6 +1277,20 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
         is_reply_to_kai = bool(replied and replied.from_user and replied.from_user.id == context.bot.id)
         mentioned_kai = ("kai" in lower.split()) or (bot_uname and f"@{bot_uname}" in lower)
         if not (is_reply_to_kai or mentioned_kai):
+            # Smart GC Auto-Intervention (silent 1-line fact-check on common wrong concepts, cooldown-gated)
+            fact_check = detect_concept_misconception(chat.id, text, cooldown_sec=300)
+            if fact_check:
+                await msg.reply_text(fact_check)
+            return
+
+        # 2b) Reply to ANY captionless photo in GC asking "ye kaise hoga?" / "solve"
+        if replied and replied.photo and any(k in lower for k in ("samjha", "solve", "kaise", "doubt", "ans", "explain", "how", "?")):
+            wait = await msg.reply_text("Reading image...")
+            tg_file = await replied.photo[-1].get_file()
+            img_bytes = bytes(await tg_file.download_as_bytearray())
+            u_row = db.get_user(user.id) or {}
+            ans = await solve_photo_doubt(img_bytes, caption=text, stream=u_row.get("stream", "NEET/JEE"))
+            await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
             return
 
     # Auto-detect YouTube lecture links in DM or when addressing KAI in GC
@@ -1270,10 +1298,94 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
         await _run_youtube_analysis(msg, user, text)
         return
 
+    # 3) No-Command Natural Hinglish/English Intent Router
+    intent, params = detect_intent(text)
+    if intent in ("pyq", "quiz"):
+        is_pyq = intent == "pyq"
+        cnt = int(params.get("count") or 1)
+        subj = params.get("subject") or "ALL"
+        stream = params.get("stream")
+        for i in range(cnt):
+            await send_quiz_poll_to_chat(
+                bot=context.bot,
+                chat_id=chat.id,
+                stream=stream or (db.get_chat(chat.id) or {}).get("stream", "BOTH"),
+                subject=subj,
+                pyq_only=is_pyq,
+                series_tag=f"{i+1}/{cnt}" if cnt > 1 else "",
+            )
+        return
+    if intent == "autoquiz_on" and chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        if await _is_group_admin(update, context):
+            db.configure_auto_quiz(
+                chat.id,
+                enabled=True,
+                interval_minutes=int(params.get("interval") or 10),
+                stream=params.get("stream") or "BOTH",
+                subject=params.get("subject") or "ALL",
+            )
+            await msg.reply_text(
+                f"Auto-Quiz ON — <b>{params.get('stream','BOTH')}</b> · <b>{params.get('subject','ALL')}</b> · every <b>{params.get('interval',10)} min</b>.",
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            await msg.reply_text("Sirf group admin auto-quiz ON kar sakta hai.")
+        return
+    if intent == "autoquiz_off" and chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        if await _is_group_admin(update, context):
+            db.configure_auto_quiz(chat.id, enabled=False)
+            await msg.reply_text("Auto-Quiz OFF.")
+        return
+    if intent == "leaderboard":
+        await leaderboard_cmd(update, context)
+        return
+    if intent == "dailytop":
+        await dailytop_cmd(update, context)
+        return
+    if intent == "profile":
+        await profile_cmd(update, context)
+        return
+    if intent == "report":
+        await report_cmd(update, context)
+        return
+    if intent == "roast":
+        await roast_cmd(update, context)
+        return
+    if intent == "settings":
+        await settings_cmd(update, context)
+        return
+    if intent == "mock":
+        u_row = db.get_user(user.id) or {}
+        await _start_mock_session(
+            msg, user.id, params.get("stream") or u_row.get("stream", "NEET"),
+            subject=params.get("subject") or "ALL",
+            count=int(params.get("count") or 10),
+        )
+        return
+    if intent == "weak_drill":
+        mem_w = db.get_student_memory_context(user.id)
+        weak_list = mem_w.get("weak_chapters") or []
+        if weak_list:
+            top_weak = weak_list[0]
+            subj_w, ch_w = (top_weak.split(":", 1) + [""])[:2]
+            await msg.reply_text(f"Tera weak chapter pakda hua hai: <b>{esc(top_weak)}</b>. Chal {params.get('count',5)} question laga.", parse_mode=ParseMode.HTML)
+            await _start_mock_session(msg, user.id, mem_w.get("stream", "NEET"), subject=subj_w.strip() or "ALL", chapter=ch_w.strip() or None, count=int(params.get("count") or 5))
+            return
+
     # Private DM or triggered GC conversation with KAI
     db.upsert_user(user.id, user.username or "", user.full_name)
     mem = db.get_student_memory_context(user.id)
-    ans = await kai_natural_chat(text, mem)
+    raw_ans = await kai_natural_chat(text, mem)
+    clean_ans, mood = extract_mood_tag(raw_ans)
     db.append_student_chat(user.id, "user", text)
-    db.append_student_chat(user.id, "kai", ans)
-    await msg.reply_text(esc(ans[:3800]), parse_mode=ParseMode.HTML)
+    db.append_student_chat(user.id, "kai", clean_ans)
+    await msg.reply_text(md_to_tg_html(clean_ans[:3800]), parse_mode=ParseMode.HTML)
+    if mood != "none" and len(clean_ans) < 350:
+        auto_del = (db.get_chat(chat.id) or {}).get("auto_delete_sec", 90) if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 0
+        await send_mood_sticker(
+            bot=context.bot,
+            chat_id=chat.id,
+            mood=mood,
+            cooldown_sec=60,
+            auto_delete_sec=auto_del,
+        )
