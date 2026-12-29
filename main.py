@@ -41,6 +41,9 @@ from quiz_handlers import (
     dailytop_cmd,
     genquiz_cmd,
     exams_cmd,
+    formula_cmd,
+    revision_cmd,
+    timetable_cmd,
     help_cmd,
     jee_cmd,
     leaderboard_cmd,
@@ -266,21 +269,25 @@ async def _sticker_or_gif_router(update: Update, context) -> None:
         except Exception:
             await msg.reply_text(reply_text[:1000])
 
-        # Naturally send a matching sticker back from KAI's curated Sticker Bank
+        # Naturally send a matching sticker back asynchronously (never blocks next message)
         if db.get_sticker_bank():
-            from sticker_brain import pick_smart_sticker
-            try:
-                fid = await pick_smart_sticker(
-                    chat.id,
-                    f"[User sent sticker {emoji or ''}]",
-                    reply_text,
-                    cooldown_sec=30,
-                    prefer_send=True,
-                )
-                if fid:
-                    await msg.reply_sticker(sticker=fid)
-            except Exception as st_exc:
-                logger.debug("Sticker-back send skipped: %s", st_exc)
+            async def _send_sticker_back() -> None:
+                from sticker_brain import pick_smart_sticker
+                try:
+                    fid = await pick_smart_sticker(
+                        chat.id,
+                        f"[User sent sticker {emoji or ''}]",
+                        reply_text,
+                        cooldown_sec=25,
+                        prefer_send=True,
+                        exclude_file_id=(msg.sticker.file_id if msg.sticker else None),
+                        exclude_file_unique_id=(msg.sticker.file_unique_id if msg.sticker else None),
+                    )
+                    if fid:
+                        await msg.reply_sticker(sticker=fid)
+                except Exception as st_exc:
+                    logger.debug("Sticker-back send skipped: %s", st_exc)
+            asyncio.create_task(_send_sticker_back())
     except Exception as exc:
         logger.exception("Unhandled error in _sticker_or_gif_router")
         await send_error_log(context.bot, "_sticker_or_gif_router", exc, chat_id=chat.id, user_id=user.id)
@@ -352,6 +359,9 @@ def main() -> None:
     application.add_handler(CommandHandler("start", start_cmd))
     application.add_handler(CommandHandler("help", help_cmd))
     application.add_handler(CommandHandler("exams", exams_cmd))
+    application.add_handler(CommandHandler("formula", formula_cmd))
+    application.add_handler(CommandHandler("timetable", timetable_cmd))
+    application.add_handler(CommandHandler("revision", revision_cmd))
     application.add_handler(CommandHandler("ping", ping_cmd))
     application.add_handler(CommandHandler("neet", neet_cmd))
     application.add_handler(CommandHandler("jee", jee_cmd))
