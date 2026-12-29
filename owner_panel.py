@@ -14,6 +14,7 @@ from ai_engine import check_ai_providers
 from database import db
 from logger_utils import send_log
 from question_engine import engine
+from sticker_brain import import_sticker_pack, learn_single_sticker
 from ui_helpers import esc, sc, styled_btn
 
 logger = logging.getLogger(__name__)
@@ -42,11 +43,11 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
                 styled_btn(sc("Ping Media"), callback_data="own:set_ping_pic"),
             ],
             [
-                styled_btn(sc("GC Welcome Pic"), callback_data="own:set_welcome_pic", style="primary"),
-                styled_btn(sc("Mood Stickers"), callback_data="own:mood_menu", style="primary"),
+                styled_btn(sc("Sticker Bank"), callback_data="own:sticker_bank", style="primary"),
+                styled_btn(sc("GC Welcome Pic"), callback_data="own:set_welcome_pic"),
             ],
             [
-                styled_btn(sc("Set Logger Pic"), callback_data="own:set_logger_pic"),
+                styled_btn(sc("Mood Buckets"), callback_data="own:mood_menu"),
                 styled_btn(sc("Sudo Admins"), callback_data="own:sudo_list"),
             ],
             [
@@ -79,9 +80,59 @@ def _owner_header() -> str:
         f"<b>Memory Engine:</b> {mongo_status}\n"
         f"<b>Force-Sub:</b> <code>{esc(db.get_force_sub() or 'OFF')}</code>\n"
         f"<b>Logger ID:</b> <code>{db.get_logger_id() or 'OFF'}</code>\n"
+        f"<b>Sticker Bank:</b> {len(db.get_sticker_bank())} curated  |  <b>Auto-Learn:</b> {'ON' if db.get_auto_learn_stickers() else 'OFF'}\n"
         f"<b>Maintenance:</b> {'ACTIVE' if db.is_maintenance() else 'OFF'}\n"
         f"──────────────────────"
     )
+
+
+def _sticker_bank_view() -> tuple[str, InlineKeyboardMarkup]:
+    bank = db.get_sticker_bank()
+    packs = db.list_sticker_packs()
+    auto_learn = db.get_auto_learn_stickers()
+    if packs:
+        pack_lines = []
+        for pname, cnt in packs[:18]:
+            if pname == "manual":
+                pack_lines.append(f"• <b>Manual / Single Stickers</b> ({cnt}) — <code>/delpack manual</code>")
+            else:
+                pack_lines.append(
+                    f'• <a href="https://t.me/addstickers/{esc(pname)}">{esc(pname)}</a> ({cnt}) — <code>/delpack {esc(pname)}</code>'
+                )
+    else:
+        pack_lines = ["<i>No curated stickers saved yet. Tap Import Pack or Add Sticker below.</i>"]
+
+    text = (
+        f"<b>{sc('KAI • SMART STICKER BANK')}</b>\n"
+        f"──────────────────────\n"
+        f"<b>Total Curated Stickers:</b> <b>{len(bank)}</b>\n"
+        f"<b>Auto-Learn (Vision Filtered):</b> <code>{'ON' if auto_learn else 'OFF'}</code>\n\n"
+        f"<b>Saved Packs (tap pack name to preview):</b>\n"
+        + "\n".join(pack_lines)
+        + "\n\n<i>Only clean stickers matching KAI's serious + subtly playful senior vibe are saved. Junk &amp; spam are auto-skipped.</i>"
+    )
+    kb = InlineKeyboardMarkup(
+        [
+            [
+                styled_btn(sc("Import Sticker Pack"), callback_data="own:sb_import_pack", style="success"),
+                styled_btn(sc("Add Single Sticker"), callback_data="own:sb_add_single", style="primary"),
+            ],
+            [
+                styled_btn(
+                    sc(f"Auto-Learn: {'ON' if auto_learn else 'OFF'}"),
+                    callback_data="own:sb_toggle_auto",
+                    style="success" if auto_learn else None,
+                ),
+                styled_btn(sc("Mood Buckets"), callback_data="own:mood_menu"),
+            ],
+            [
+                styled_btn(sc("Clear Auto-Learned"), callback_data="own:sb_clear_auto", style="danger"),
+                styled_btn(sc("Clear All"), callback_data="own:sb_clear_all", style="danger"),
+            ],
+            [styled_btn(sc("Back"), callback_data="own:back")],
+        ]
+    )
+    return text, kb
 
 
 async def owner_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -115,6 +166,50 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             pass
         return
 
+    if action == "sticker_bank":
+        txt, kb = _sticker_bank_view()
+        await query.message.edit_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+        return
+
+    if action == "sb_toggle_auto":
+        db.set_auto_learn_stickers(not db.get_auto_learn_stickers())
+        txt, kb = _sticker_bank_view()
+        await query.message.edit_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+        return
+
+    if action == "sb_clear_auto":
+        removed = db.clear_smart_stickers(source_only="auto")
+        await query.answer(f"Cleared {removed} auto-learned stickers.", show_alert=True)
+        txt, kb = _sticker_bank_view()
+        await query.message.edit_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+        return
+
+    if action == "sb_clear_all":
+        removed = db.clear_smart_stickers(source_only=None)
+        await query.answer(f"Cleared all {removed} stickers from bank.", show_alert=True)
+        txt, kb = _sticker_bank_view()
+        await query.message.edit_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+        return
+
+    if action == "sb_import_pack":
+        _OWNER_INPUT_STATE[user.id] = "sb_import_pack"
+        await query.message.reply_text(
+            "Send <b>any sticker from the pack</b> OR paste the pack link/name (e.g. <code>https://t.me/addstickers/PackName</code>).\n"
+            "KAI will inspect up to 25 stickers with Vision and save ONLY clean stickers matching KAI's personality.\n\n"
+            "<i>Send /cancel to abort.</i>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    if action == "sb_add_single":
+        _OWNER_INPUT_STATE[user.id] = "sb_add_single"
+        await query.message.reply_text(
+            "Send a single Telegram Sticker to Vision-tag and save directly into KAI's Sticker Bank.\n\n"
+            "<i>Send /cancel to abort.</i>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
     if action == "mood_menu":
         moods = [
             ("hype", "Hype"), ("roast", "Roast"),
@@ -138,6 +233,39 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if action == "back":
         await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
+
+    if action == "sb_import_pack":
+        pack_ref = msg.sticker.set_name if (msg.sticker and msg.sticker.set_name) else text
+        if not pack_ref:
+            await msg.reply_text("Send a sticker that belongs to a pack, or paste a valid pack name/link.")
+            return True
+        wait = await msg.reply_text(f"Inspecting stickers in <code>{esc(pack_ref)}</code> with Vision...", parse_mode=ParseMode.HTML)
+        try:
+            saved, scanned, skipped = await import_sticker_pack(context.bot, pack_ref, max_stickers=25)
+            await wait.edit_text(
+                f"<b>Pack Curated</b>\n"
+                f"• Saved for KAI: <b>{saved}</b> / {scanned}\n"
+                f"• Skipped (junk/duplicate/off-vibe): <b>{skipped}</b>\n"
+                f"• Total Sticker Bank: <b>{len(db.get_sticker_bank())}</b>",
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception as exc:
+            await wait.edit_text(f"Pack import failed: <code>{esc(str(exc)[:180])}</code>", parse_mode=ParseMode.HTML)
+        return True
+
+    if action == "sb_add_single":
+        if not msg.sticker:
+            await msg.reply_text("Please send a valid Telegram Sticker.")
+            return True
+        ok, desc = await learn_single_sticker(context.bot, msg.sticker, source="manual", force_save=True)
+        if ok:
+            await msg.reply_text(
+                f"Sticker saved to KAI Bank (total: <b>{len(db.get_sticker_bank())}</b>).\n<i>Tag: {esc(desc)}</i>",
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            await msg.reply_text(f"Not saved: <code>{esc(desc)}</code>", parse_mode=ParseMode.HTML)
+        return True
 
     if action.startswith("mood_add:"):
         mood_key = action.split(":", 1)[1]
@@ -445,3 +573,43 @@ async def import_dataset_handler(update: Update, context: ContextTypes.DEFAULT_T
         )
     except Exception as exc:
         await wait.edit_text(f"Import failed: <code>{esc(str(exc))}</code>", parse_mode=ParseMode.HTML)
+
+
+async def addpack_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Owner-only stealth command: /addpack <pack_name_or_link> or reply to a sticker."""
+    user = update.effective_user
+    msg = update.effective_message
+    if not user or not msg or not db.is_sudo(user.id):
+        return
+    pack_ref = ""
+    if msg.reply_to_message and msg.reply_to_message.sticker and msg.reply_to_message.sticker.set_name:
+        pack_ref = msg.reply_to_message.sticker.set_name
+    elif context.args:
+        pack_ref = context.args[0].strip()
+    if not pack_ref:
+        await msg.reply_text("Usage: Reply to any sticker with <code>/addpack</code> or run <code>/addpack pack_name</code>.", parse_mode=ParseMode.HTML)
+        return
+    wait = await msg.reply_text(f"Inspecting <code>{esc(pack_ref)}</code> with Vision...", parse_mode=ParseMode.HTML)
+    try:
+        saved, scanned, skipped = await import_sticker_pack(context.bot, pack_ref, max_stickers=25)
+        await wait.edit_text(
+            f"<b>Pack Curated</b>\n• Saved: <b>{saved}</b> / {scanned} (Skipped: {skipped})\n"
+            f"• Total Bank: <b>{len(db.get_sticker_bank())}</b>",
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as exc:
+        await wait.edit_text(f"Import failed: <code>{esc(str(exc)[:180])}</code>", parse_mode=ParseMode.HTML)
+
+
+async def delpack_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Owner-only stealth command: /delpack <pack_name>"""
+    user = update.effective_user
+    msg = update.effective_message
+    if not user or not msg or not db.is_sudo(user.id):
+        return
+    if not context.args:
+        await msg.reply_text("Usage: <code>/delpack pack_name</code>", parse_mode=ParseMode.HTML)
+        return
+    pname = context.args[0].strip()
+    removed = db.delete_sticker_pack(pname)
+    await msg.reply_text(f"Removed <b>{removed}</b> stickers from <code>{esc(pname)}</code>.", parse_mode=ParseMode.HTML)
