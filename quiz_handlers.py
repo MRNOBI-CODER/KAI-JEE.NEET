@@ -20,6 +20,7 @@ from ai_engine import (
     solve_pdf_doubt,
     diagnose_performance,
     generate_ai_questions,
+    generate_dm_start_warning,
     generate_group_entry_declaration,
     kai_natural_chat,
     solve_doubt,
@@ -403,15 +404,31 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = _home_text(user_row)
     kb = _home_keyboard(user_row.get("stream", "NEET"))
     start_media = db.get_start_media()
+    sent_home = False
     if start_media:
         try:
             await update.effective_message.reply_photo(
                 photo=start_media, caption=text, parse_mode=ParseMode.HTML, reply_markup=kb
             )
-            return
+            sent_home = True
         except TelegramError:
             pass
-    await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    if not sent_home:
+        await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+    # Fresh, unique every time Egoist KAI warning in DM (non-blocking)
+    if chat.type == ChatType.PRIVATE:
+        async def _send_ego_warning() -> None:
+            try:
+                warn_txt = await asyncio.wait_for(
+                    generate_dm_start_warning(user.full_name or "Aspirant", user_row.get("stream", "NEET")),
+                    timeout=8.0,
+                )
+                if warn_txt:
+                    await update.effective_message.reply_text(md_to_tg_html(warn_txt[:900]), parse_mode=ParseMode.HTML)
+            except Exception:
+                pass
+        asyncio.create_task(_send_ego_warning())
 
 
 async def ping_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -461,6 +478,26 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"╰─────────────────────"
     )
     await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML)
+
+
+async def exams_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Show live NEET UG & JEE Main/Advanced countdowns + KAI's sharp Egoist strategy note."""
+    if not await _check_access(update, context):
+        return
+    items = get_exam_countdowns()
+    lines = [
+        f"│ <b>{esc(str(it['name']))}:</b> <code>{it['days_left']}d left</code>  <i>(~{esc(str(it['date_str']))})</i>"
+        for it in items
+    ]
+    out = (
+        f"╭─ <b>{sc('KAI • Live Exam Radar')}</b>\n"
+        f"├─────────────────────\n"
+        + "\n".join(lines)
+        + "\n├─────────────────────\n"
+        f"│ <i>Har din kam ho raha hai 💀 Excuse chhodo, weak chapter khatam karo.</i>\n"
+        f"╰─────────────────────"
+    )
+    await update.effective_message.reply_text(out, parse_mode=ParseMode.HTML)
 
 
 async def _dispatch_track_poll(update: Update, context: ContextTypes.DEFAULT_TYPE, forced_track: str | None = None, pyq_only: bool = False) -> None:
