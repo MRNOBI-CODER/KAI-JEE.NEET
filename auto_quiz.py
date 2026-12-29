@@ -14,6 +14,7 @@ from telegram.error import Forbidden, TelegramError
 import config
 from database import db
 from question_engine import engine
+from ai_engine import generate_daily_skip_nudge
 from ui_helpers import esc, sc, truncate_poll_text
 
 logger = logging.getLogger(__name__)
@@ -136,6 +137,15 @@ class AutoQuizScheduler:
                 replace_existing=True,
                 max_instances=1,
             )
+            # Daily Streak-Guard: nudge students who skipped 24+ hours (DM + light GC tag)
+            self.scheduler.add_job(
+                self._inactive_student_nudge_job,
+                trigger="interval",
+                minutes=30,
+                id="kai_inactive_nudge",
+                replace_existing=True,
+                max_instances=1,
+            )
             self.scheduler.start()
             logger.info("KAI AutoQuizScheduler started.")
 
@@ -211,3 +221,38 @@ class AutoQuizScheduler:
                         chat_id,
                         title=f"SESSION COMPLETE ({cur_num}/{target_num})",
                     )
+
+    async def _inactive_student_nudge_job(self) -> None:
+        if db.is_maintenance():
+            return
+        students = db.get_inactive_students(hours=24, limit=15)
+        gc_tagged_count: dict[int, int] = {}
+        for st in students:
+            uid = int(st["user_id"])
+            name = st.get("full_name") or "Aspirant"
+            streak = int(st.get("streak_days") or 0)
+            stream = st.get("stream") or "NEET/JEE"
+            weak = st.get("weak_chapters") or []
+            nudge_text = await generate_daily_skip_nudge(name, streak, weak, stream)
+            sent_dm = False
+            try:
+                await self.bot.send_message(chat_id=uid, text=nudge_text)
+                sent_dm = True
+            except TelegramError:
+                sent_dm = False
+
+            last_chat = int(st.get("last_chat_id") or 0)
+            # If DM blocked or user hasn't started DM, tag naturally in their last active GC (max 2/chat/cycle)
+            if (not sent_dm) and last_chat < 0 and gc_tagged_count.get(last_chat, 0) < 2:
+                mention = f'<a href="tg://user?id={uid}">{esc(name[:28])}</a>'
+                try:
+                    await self.bot.send_message(
+                        chat_id=last_chat,
+                        text=f"{mention} — {esc(nudge_text)}",
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
+                    )
+                    gc_tagged_count[last_chat] = gc_tagged_count.get(last_chat, 0) + 1
+                except TelegramError:
+                    pass
+            db.mark_student_nudged(uid)
