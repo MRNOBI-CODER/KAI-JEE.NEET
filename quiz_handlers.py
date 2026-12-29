@@ -2321,3 +2321,118 @@ async def checknews_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         f"<b>Groups Pinned:</b> <code>{g_cnt}</code> · <b>DMs Sent:</b> <code>{u_cnt}</code>",
         parse_mode=ParseMode.HTML,
     )
+
+
+async def import_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Owner/Sudo /import <YouTube/Web URL> (or reply /import to a PDF) -> saves to Study Vault + adds fresh MCQs to Question Bank."""
+    msg = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+    if not msg or not user or not chat or not db.is_sudo(user.id):
+        return
+
+    raw_arg = " ".join(context.args).strip() if context.args else ""
+    replied = msg.reply_to_message
+    if not raw_arg and replied and replied.text:
+        raw_arg = replied.text.strip()
+
+    # Case 1: Reply /import to a PDF document
+    if replied and replied.document and (
+        (replied.document.file_name or "").lower().endswith(".pdf")
+        or (replied.document.mime_type or "").lower() == "application/pdf"
+    ):
+        await _send_action(context.bot, chat.id, ChatAction.TYPING)
+        fname = replied.document.file_name or "study_notes.pdf"
+        tg_file = await replied.document.get_file()
+        pdf_bytes = bytes(await tg_file.download_as_bytearray())
+        summary = await solve_pdf_doubt(pdf_bytes, caption="Extract key NEET/JEE concepts, formulas and chapter title concisely.", stream="NEET/JEE")
+        if summary and not summary.startswith("Ye PDF abhi read nahi"):
+            db.add_vault_entry(fname, "pdf", fname, summary, added_by=user.id)
+        topic = fname.replace(".pdf", "").replace("_", " ")[:60]
+        qs = await generate_ai_questions(topic=f"{topic} — {summary[:400]}", subject="Biology", exam="NEET/JEE", count=4)
+        added = 0
+        if qs:
+            added = db.add_custom_questions(qs, added_by=user.id)
+            engine.reload()
+        await msg.reply_text(
+            f"<b>{sc('KAI • PDF Imported')}</b>\n"
+            f"──────────────────────\n"
+            f"<b>File:</b> <code>{esc(fname)}</code>\n"
+            f"<b>Study Vault:</b> <code>Saved (Total: {db.get_vault_count()})</code>\n"
+            f"<b>New MCQs Added:</b> <code>+{added}</code> (Bank: <code>{engine.get_counts()['Total']}</code>)",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    # Case 2: /import <YouTube URL>
+    yt_id = extract_youtube_id(raw_arg)
+    if yt_id:
+        await _send_action(context.bot, chat.id, ChatAction.TYPING)
+        yt_info = await fetch_youtube_context(raw_arg)
+        if not yt_info:
+            await msg.reply_text("YouTube link metadata fetch nahi ho paya — valid lecture link bhej.")
+            return
+        _, summary = await analyze_youtube_lecture(yt_info, stream="NEET/JEE")
+        title = yt_info.get("title") or "YouTube Lecture"
+        db.add_vault_entry(title, "youtube", raw_arg, summary, added_by=user.id)
+        low_t = title.lower()
+        subj = "Physics" if any(k in low_t for k in ("physics", "optics", "mechanics", "electro", "magnet", "thermo", "kinematics")) else (
+            "Chemistry" if any(k in low_t for k in ("chem", "organic", "inorganic", "mole", "equilibrium", "bond")) else (
+                "Mathematics" if any(k in low_t for k in ("math", "calculus", "algebra", "trigo", "vector", "matrix")) else "Biology"
+            )
+        )
+        exam = "JEE" if subj == "Mathematics" else ("NEET" if subj == "Biology" else "NEET/JEE")
+        qs = await generate_ai_questions(topic=f"{title} ({summary[:350]})", subject=subj, exam=exam, count=4)
+        added = 0
+        if qs:
+            added = db.add_custom_questions(qs, added_by=user.id)
+            engine.reload()
+        await msg.reply_text(
+            f"<b>{sc('KAI • Lecture Imported')}</b>\n"
+            f"──────────────────────\n"
+            f"<b>Title:</b> {esc(title[:110])}\n"
+            f"<b>Subject:</b> <code>{subj} ({exam})</code>\n"
+            f"<b>Study Vault:</b> <code>Saved (Total: {db.get_vault_count()})</code>\n"
+            f"<b>New MCQs Added:</b> <code>+{added}</code> (Bank: <code>{engine.get_counts()['Total']}</code>)",
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
+        return
+
+    # Case 3: /import <Web / PDF URL>
+    url = extract_first_url(raw_arg)
+    if url:
+        await _send_action(context.bot, chat.id, ChatAction.TYPING)
+        info = await fetch_url_context(url)
+        if not info or info.get("kind") == "error":
+            await msg.reply_text("Link open nahi ho paya — direct PDF ya YouTube lecture URL bhej.")
+            return
+        title = info.get("title") or info.get("domain") or "Study Resource"
+        if info.get("kind") == "pdf":
+            summary = await solve_pdf_doubt(info["bytes"], caption="Summarize key NEET/JEE concepts & formulas.", stream="NEET/JEE")
+        else:
+            _, summary = await analyze_web_link(info, stream="NEET/JEE", user_id=user.id)
+        db.add_vault_entry(title, "web", url, summary, added_by=user.id)
+        qs = await generate_ai_questions(topic=f"{title} ({summary[:350]})", subject="Biology", exam="NEET/JEE", count=4)
+        added = 0
+        if qs:
+            added = db.add_custom_questions(qs, added_by=user.id)
+            engine.reload()
+        await msg.reply_text(
+            f"<b>{sc('KAI • Link Imported')}</b>\n"
+            f"──────────────────────\n"
+            f"<b>Title:</b> {esc(title[:110])}\n"
+            f"<b>Study Vault:</b> <code>Saved (Total: {db.get_vault_count()})</code>\n"
+            f"<b>New MCQs Added:</b> <code>+{added}</code> (Bank: <code>{engine.get_counts()['Total']}</code>)",
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
+        return
+
+    await msg.reply_text(
+        "<b>Usage:</b>\n"
+        "• <code>/import https://youtu.be/...</code> — Lecture notes Vault mein save + 4 fresh MCQs Bank mein add\n"
+        "• Reply <code>/import</code> to any PDF — PDF notes Vault mein save + MCQs Bank mein add\n"
+        "• Send a <code>.json</code>/<code>.csv</code> file with caption <code>/import</code> — Bulk quiz pack import",
+        parse_mode=ParseMode.HTML,
+    )
