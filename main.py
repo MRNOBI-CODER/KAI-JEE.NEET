@@ -6,7 +6,7 @@ import logging
 import threading
 
 import uvicorn
-from telegram import Update
+from telegram import BotCommand, Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -81,6 +81,25 @@ async def _post_init(application: Application) -> None:
     scheduler.start()
     application.bot_data["auto_scheduler"] = scheduler
     counts = engine.get_counts()
+    public_cmds = [
+        BotCommand("start", "Home & NEET/JEE track select"),
+        BotCommand("quiz", "Quiz poll (or /quiz Chapter Name)"),
+        BotCommand("neet", "NEET quiz poll"),
+        BotCommand("jee", "JEE quiz poll"),
+        BotCommand("pyq", "Real NTA PYQ poll"),
+        BotCommand("mock", "Timed NTA mock test (+4/-1)"),
+        BotCommand("ask", "Doubt solver (text/photo/voice/video)"),
+        BotCommand("leaderboard", "Group NEET & JEE leaderboard"),
+        BotCommand("dailytop", "Daily universal Top 50"),
+        BotCommand("profile", "Your rank, streak & weak chapters"),
+        BotCommand("report", "Download PDF performance report"),
+        BotCommand("settings", "Group admin quiz & timer panel"),
+        BotCommand("help", "All commands & guide"),
+    ]
+    try:
+        await application.bot.set_my_commands(public_cmds)
+    except Exception as exc:
+        logger.warning("set_my_commands skipped: %s", exc)
     logger.info("KAI ready! Loaded %s questions: %s", counts["Total"], counts)
     from logger_utils import send_log
     from database import db
