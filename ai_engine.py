@@ -346,6 +346,19 @@ async def generate_daily_exam_pulse() -> str:
     return "Clock tik-tik chal rahi hai — NEET & JEE countdown har din kam ho raha hai 💀 Aaj excuse mat de, apna sabse weak chapter utha aur 30 timed PYQs khatam kar."
 
 
+
+def _vault_context_for(query: str) -> str:
+    try:
+        from database import db as _db
+        hits = _db.search_vault(query, limit=2)
+        if not hits:
+            return ""
+        chunks = [f"[{h['title']}]\n{h['summary'][:700]}" for h in hits]
+        return "\n\nSaved KAI Study Vault Notes (use directly if relevant):\n" + "\n---\n".join(chunks)
+    except Exception:
+        return ""
+
+
 async def solve_doubt(doubt_text: str, student_mem: dict[str, Any] | None = None) -> str:
     stream = (student_mem or {}).get("stream", "NEET/JEE")
     weak = ", ".join((student_mem or {}).get("weak_chapters", [])[:3]) or "none logged"
@@ -671,9 +684,10 @@ async def kai_natural_chat(
         if snippets:
             live_web = f"\nLive Web Facts (use naturally if helpful):\n{snippets}"
 
+    vault_ctx = _vault_context_for(user_message)
     system = (
         f"{system}\n\nActive Mood ({mood_key}): {mood_directive}\n"
-        f"{KAI_WORLD_LORE}\n{get_daily_routine_status()}\n{get_exam_radar_context()}{live_web}\n{KAI_PRIVACY_SHIELD}"
+        f"{KAI_WORLD_LORE}\n{get_daily_routine_status()}\n{get_exam_radar_context()}{live_web}{vault_ctx}\n{KAI_PRIVACY_SHIELD}"
         + (f"\n{vip_ctx}" if vip_ctx else "")
     )
     prompt = f"Recent context:\n{hist_lines}\n\nStudent says: {user_message}"
