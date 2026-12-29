@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import logging
 import sqlite3
 import threading
@@ -274,8 +275,22 @@ class Database:
     def is_maintenance(self) -> bool:
         return self.get_setting("maintenance", "0") == "1"
 
+    def get_force_sub_list(self) -> list[str]:
+        """Return list of active Force-Sub channels (supports multiple comma/space-separated channels; 'OFF' disables all)."""
+        raw = self.get_setting("force_sub", "__DEFAULT__")
+        if raw == "__DEFAULT__":
+            parts = [p.strip() for p in re.split(r"[,\s]+", config.FORCE_SUB_CHANNEL or "") if p.strip()]
+            for extra in getattr(config, "EXTRA_FORCE_SUB_CHANNELS", []):
+                if extra and not any(extra.lstrip("@").lower() == p.lstrip("@").lower() for p in parts):
+                    parts.append(extra)
+            return parts
+        if not raw or raw.strip().upper() in ("OFF", "NONE", "0"):
+            return []
+        return [p.strip() for p in re.split(r"[,\s]+", raw) if p.strip()]
+
     def get_force_sub(self) -> str:
-        return self.get_setting("force_sub", config.FORCE_SUB_CHANNEL)
+        channels = self.get_force_sub_list()
+        return ", ".join(channels)
 
     def get_logger_id(self) -> int:
         try:
