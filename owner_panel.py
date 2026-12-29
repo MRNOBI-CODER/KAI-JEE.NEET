@@ -43,6 +43,10 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
                 styled_btn(sc("Ping Media"), callback_data="own:set_ping_pic"),
             ],
             [
+                styled_btn(sc("Set Start Sticker"), callback_data="own:set_start_sticker", style="primary"),
+                styled_btn(sc("Clear Start Sticker"), callback_data="own:clear_start_sticker", style="danger"),
+            ],
+            [
                 styled_btn(sc("Sticker Bank"), callback_data="own:sticker_bank", style="primary"),
                 styled_btn(sc("GC Welcome Pic"), callback_data="own:set_welcome_pic"),
             ],
@@ -316,6 +320,20 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await safe_edit_msg(query.message, _owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
 
+    if action == "set_start_sticker":
+        _OWNER_INPUT_STATE[user.id] = "set_start_sticker"
+        await query.message.reply_text(
+            "Send ANY <b>Telegram Sticker</b> (static/animated/video) right now — KAI will play it as the intro animation on every <code>/start</code> (or /cancel):",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    if action == "clear_start_sticker":
+        db.set_setting("start_sticker", "")
+        await query.answer("Start Sticker cleared!", show_alert=True)
+        await safe_edit_msg(query.message, _owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        return
+
     if action == "set_logger_pic":
         _OWNER_INPUT_STATE[user.id] = "set_logger_pic"
         await query.message.reply_text("Send a Photo to set as the <b>Logger Pic</b> (or /cancel to abort):", parse_mode=ParseMode.HTML)
@@ -448,6 +466,15 @@ async def handle_owner_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if action == "set_fsub":
         db.set_setting("force_sub", text)
         await msg.reply_text(f"Force-Sub channel updated: <code>{esc(text)}</code>", parse_mode=ParseMode.HTML)
+        return True
+
+    if action == "set_start_sticker":
+        if not msg.sticker:
+            await msg.reply_text("Please send a Telegram Sticker (not text/photo). Try again or /cancel.")
+            return True
+        _OWNER_INPUT_STATE.pop(user.id, None)
+        db.set_setting("start_sticker", msg.sticker.file_id)
+        await msg.reply_text("Start Sticker saved! Har <code>/start</code> pe ab ye intro sticker play hoga.", parse_mode=ParseMode.HTML)
         return True
 
     if action in ("set_start_pic", "set_ping_pic", "set_welcome_pic"):
