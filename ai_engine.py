@@ -124,6 +124,9 @@ async def _call_gemini(
                         text_out = "".join(p.get("text", "") for p in cand if not p.get("thought")).strip()
                         if text_out:
                             return text_out
+                    elif resp.status_code == 429:
+                        # Cooldown rate-limited model for 3 min so KAI jumps straight to live fallback
+                        _DEAD_GEMINI_UNTIL[cache_k] = now + 180
                     elif resp.status_code in (400, 401, 403, 404):
                         # Cooldown invalid key/model for 15 min so KAI never lags 8s retrying it
                         _DEAD_GEMINI_UNTIL[cache_k] = now + 900
@@ -719,7 +722,7 @@ async def generate_dynamic_poll_reaction(
         "Write ONE short, natural, human English/Hinglish reaction (max 18 words) to a student's quiz poll vote. "
         "Use `{USER}` literally as placeholder for their name. Include `+1` if correct or `-1` if wrong (NEVER write `+4` on single polls). "
         "CRITICAL: Use strictly GENDER-NEUTRAL Hinglish/English (NEVER assume male verbs like 'karta', 'karega', 'hua tha', 'bhai', 'raha hai' — use natural neutral phrasing like 'solve kar lete', 'dhyan se padho', 'revise kar lo', 'sharp work'). "
-        "No hashtags, no quotes, max 1 emoji."
+        "STRICTLY Roman-script Hinglish/English (NEVER use Devanagari Hindi script like सही). No hashtags, no quotes, max 1 emoji (💀/🌚/😂 when fitting)."
     )
     if is_correct:
         prompt = f"Student {{USER}} got 1 question CORRECT (+1) on {subject} ({chapter}). Streak: {combo}. Sharp Ayanokoji/Ego acknowledgement."
@@ -930,3 +933,55 @@ async def check_ai_providers() -> dict[str, str]:
             except Exception as exc:
                 results[f"Groq #{i}"] = f"FAIL ({str(exc)[:70]})"
     return results
+
+
+async def generate_formula_sheet(topic: str, stream: str = "NEET/JEE") -> str:
+    """Generate a crisp, high-yield Formula & NCERT Trap Cheat Sheet for any chapter/topic."""
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"Create a razor-sharp {stream} Formula & Rapid-Revision Cheat Sheet for the requested chapter/topic.\n"
+        "Format cleanly in Roman-script English/Hinglish (NO raw LaTeX backslashes, use clean Unicode like ², ³, √, Δ, λ, μ, →):\n"
+        "• Core Formulas / NCERT Key Facts (5-8 crisp bullets with units/conditions)\n"
+        "• 2 Classic NTA Exam Traps (where 90% students lose -1)\n"
+        "• 1-line Egoist KAI closer.\n"
+        "Keep under 260 words, ultra-scannable."
+    )
+    res = await ask_ai(f"Topic: {topic} ({stream})", system, max_tokens=720, temperature=0.28)
+    if res:
+        return strip_ai_slop(scrub_leaks(res), keep_formatting=True)
+    return f"Formula sheet for <b>{topic}</b> abhi load nahi hui — 10 second baad dubara `/formula {topic}` bhej."
+
+
+async def generate_study_timetable(hours: int, stream: str, weak_chapters: list[str]) -> str:
+    """Generate a realistic, personalized daily NEET/JEE study timetable anchored to student's weak chapters."""
+    weak_str = ", ".join(weak_chapters[:4]) if weak_chapters else "General High-Yield NCERT + PYQs"
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"{get_exam_radar_context()}\n"
+        f"Build a realistic, ruthless {hours}-hour daily {stream} study timetable in Roman-script English/Hinglish.\n"
+        f"Student's Weak Chapters to prioritize: {weak_str}.\n"
+        "Structure tightly:\n"
+        "• Morning Block (toughest concept / weak chapter)\n"
+        "• Afternoon Block (timed PYQs + mistake notebook)\n"
+        "• Night Block (NCERT active recall + formula drill + proper sleep)\n"
+        "• 1 sharp Jinpachi Ego rule so they actually follow it.\n"
+        "Keep under 240 words, clean bullets, zero fluff."
+    )
+    res = await ask_ai(f"Build my {hours}-hour {stream} daily timetable.", system, max_tokens=680, temperature=0.45)
+    if res:
+        return strip_ai_slop(scrub_leaks(res), keep_formatting=True)
+    return "Timetable generator abhi busy hai — 10 sec baad dubara `/timetable` try kar."
+
+
+async def generate_revision_capsule(chapter: str, stream: str = "NEET/JEE") -> str:
+    """Generate a 5-minute high-yield revision sniper capsule for a student's weak chapter."""
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"Build a 5-Minute Weak-Chapter Revision Sniper for {stream} chapter: {chapter}.\n"
+        "Give ONLY the 5 highest-yield NCERT/NTA facts or formulas that actually appear in the exam + 1 killer trap to avoid. "
+        "Roman-script English/Hinglish, under 190 words, no raw LaTeX."
+    )
+    res = await ask_ai(f"5-min rapid revision capsule for {chapter} ({stream})", system, max_tokens=550, temperature=0.3)
+    if res:
+        return strip_ai_slop(scrub_leaks(res), keep_formatting=True)
+    return f"Revision capsule for <b>{chapter}</b> abhi load nahi hua — 10 sec baad `/revision` dubara try kar."
