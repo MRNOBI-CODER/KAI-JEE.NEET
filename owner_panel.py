@@ -51,8 +51,8 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
                 styled_btn(sc("Sudo Admins"), callback_data="own:sudo_list"),
             ],
             [
-                styled_btn(sc("Add +4 Sticker/GIF"), callback_data="own:add_media_right", style="success"),
-                styled_btn(sc("Add -1 Sticker/GIF"), callback_data="own:add_media_wrong", style="danger"),
+                styled_btn(sc("Add Correct Sticker"), callback_data="own:add_media_right", style="success"),
+                styled_btn(sc("Add Wrong Sticker"), callback_data="own:add_media_wrong", style="danger"),
             ],
             [
                 styled_btn(sc("Broadcast Users"), callback_data="own:bcast_users", style="primary"),
@@ -332,7 +332,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     if action == "clear_logger":
-        db.delete_setting("logger_id")
+        db.set_setting("logger_id", "0")
         await query.answer("Logger ID cleared.", show_alert=True)
         await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
@@ -381,7 +381,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     if action == "clear_fsub":
-        db.delete_setting("force_sub")
+        db.set_setting("force_sub", "OFF")
         await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
         return
 
@@ -416,7 +416,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     prompts = {
-        "set_fsub": "Send Force-Sub channel username (e.g. <code>@EGOxCORE</code>):",
+        "set_fsub": "Send 1 or more Force-Sub channels separated by comma (e.g. <code>@EGOxCORE, @studieszonex</code>):",
         "set_start_pic": "Send Start Photo or direct image URL (type <code>none</code> to clear):",
         "set_ping_pic": "Send Ping Photo or direct image URL (type <code>none</code> to clear):",
         "set_welcome_pic": "Send GC Entry / Welcome Photo or URL shown when KAI is added to a group (type <code>none</code> to clear):",
