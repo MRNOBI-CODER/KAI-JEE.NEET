@@ -100,3 +100,47 @@ def scrub_leaks(text: str) -> str:
         if len(s_id) >= 7 and s_id in cleaned:
             cleaned = cleaned.replace(s_id, "[hidden]")
     return cleaned
+
+
+def _first_sunday_of_may(year: int) -> datetime:
+    d = datetime(year, 5, 1, 14, 0, tzinfo=IST)
+    offset = (6 - d.weekday()) % 7
+    return d + timedelta(days=offset)
+
+
+def get_exam_countdowns(dt_ist: datetime | None = None) -> list[dict[str, str | int]]:
+    """Compute live upcoming NEET UG, JEE Main (Jan & Apr), and JEE Advanced countdowns automatically."""
+    now = dt_ist or get_ist_now()
+    y = now.year
+
+    candidates = [
+        ("JEE Main Session 1", datetime(y, 1, 22, 9, 0, tzinfo=IST), datetime(y + 1, 1, 22, 9, 0, tzinfo=IST)),
+        ("JEE Main Session 2", datetime(y, 4, 2, 9, 0, tzinfo=IST), datetime(y + 1, 4, 2, 9, 0, tzinfo=IST)),
+        ("NEET UG (NTA)", _first_sunday_of_may(y), _first_sunday_of_may(y + 1)),
+        ("JEE Advanced", datetime(y, 5, 18, 9, 0, tzinfo=IST), datetime(y + 1, 5, 18, 9, 0, tzinfo=IST)),
+    ]
+    out = []
+    for name, cur_dt, nxt_dt in candidates:
+        target = cur_dt if cur_dt >= now else nxt_dt
+        days_left = max(0, (target.date() - now.date()).days)
+        out.append({
+            "name": name,
+            "date_str": target.strftime("%d %b %Y"),
+            "days_left": days_left,
+        })
+    out.sort(key=lambda x: int(x["days_left"]))
+    return out
+
+
+def get_exam_radar_context(dt_ist: datetime | None = None) -> str:
+    """Short live NEET/JEE & real-world awareness context injected into KAI's brain."""
+    now = dt_ist or get_ist_now()
+    items = get_exam_countdowns(now)
+    summary = " | ".join(f"{it['name']}: ~{it['date_str']} ({it['days_left']}d left)" for it in items)
+    return (
+        f"Today's Date: {now.strftime('%d %B %Y (%A), %I:%M %p IST')}.\n"
+        f"Live NTA Exam Radar: {summary}.\n"
+        "Real-World Awareness: You stay aware of Indian student life, NTA rationalised NCERT syllabus, "
+        "PW/Allen/Aakash test series culture, board-exam clashes, late-night mock stress, and current everyday trends — "
+        "just like a real connected senior, while keeping focus ruthlessly sharp on rank & growth."
+    )
