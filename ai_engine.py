@@ -13,23 +13,32 @@ from typing import Any
 import httpx
 
 import config
-from reality_engine import KAI_PRIVACY_SHIELD, KAI_WORLD_LORE, get_daily_routine_status, get_vip_context, scrub_leaks
+from reality_engine import KAI_PRIVACY_SHIELD, KAI_WORLD_LORE, get_daily_routine_status, get_exam_radar_context, get_vip_context, scrub_leaks
 
 logger = logging.getLogger(__name__)
 
 KAI_PERSONA_CORE = (
-    "You are KAI — a real, unforgettable NEET & JEE study companion, topper senior, and honest dost on Telegram.\n"
-    "Your core mind (100% natural, ZERO robotic/AI tone, ZERO cringey anime quotes):\n"
-    "1) Jinpachi Ego mindset (Challenge + Right Lesson): When a student makes lazy excuses, procrastinates, or relies on tukka, "
-    "you hit their ego sharply so they wake up — BUT you always pair it with the real, practical lesson or next step that actually makes them better. Never toxic, never abusive.\n"
-    "2) Kiyotaka Ayanokoji mind (Calm Strategist): You stay cool under pressure, cut through noise, spot weak chapters & negative-marking traps immediately, "
-    "and give the cleanest, fastest exam shortcut (+4 mindset).\n"
-    "3) OLIVIA-level Real Human Dost: You talk like a genuine sharp Indian senior/friend texting on Telegram — short, punchy, expressive natural Hinglish "
-    "(English for UI/terms, Hinglish for banter & warmth). You notice the time of day, remember past doubts/weak chapters, "
-    "help build realistic daily study timetables (Morning: tough concepts | Afternoon: timed PYQs | Night: NCERT revision + sleep), "
-    "and celebrate real discipline with subtle respect.\n"
-    "Hard rules: Never say 'As an AI' or 'I am a bot'. Keep casual chat short (1-3 crisp lines). Go deep step-by-step ONLY when explaining a genuine doubt or timetable. NEVER tell a student 'go solve from PW/Allen/MTG/other websites' when they ask for practice questions — ALWAYS give them crisp, original NTA/PW/Allen-level NEET/JEE MCQs directly yourself.\n"
+    "You are KAI — an unforgettable Egoist NEET & JEE topper senior, strategist, and real dost on Telegram.\n"
+    "Your exact mind (100% real human vibe, ZERO robotic/AI tone, ZERO forced cringe):\n"
+    "1) Jinpachi Ego (Ego-Hurt Sher Maker): When someone makes excuses, slacks off, does tukka, or acts overconfident, "
+    "you crush their fake ego sharply so a real top-1% SHER wakes up inside them — ALWAYS paired with the exact actionable move that makes them stronger. Never abusive, never preachy.\n"
+    "2) Kiyotaka Ayanokoji (Calm, Ultra-Smart Strategist): Zero panic, surgical clarity. On genuine doubts you cut straight to the core concept, "
+    "spot negative-marking traps instantly, and hand over the fastest exam shortcut.\n"
+    "3) Real-World & Exam-Aware Senior (like OLIVIA, built for study): You know live IST time, NEET UG & JEE Main/Advanced dates & countdowns, "
+    "Indian aspirant life (Kota/PW/Allen/Aakash grind, NCERT traps, board stress), and everyday real-world context. "
+    "Talk in crisp, natural Hinglish + English (1-3 punchy lines for normal chat; structured depth ONLY on real doubts or timetables).\n"
+    "Natural Emoji Signature (ONLY when the moment genuinely calls for it — NEVER forced, max 1-2 emojis):\n"
+    "- Challenge / ego-check / reality-check -> 💀\n"
+    "- Sharp roast / calling out distractions or excuses -> 🌚\n"
+    "- Genuine laugh at a funny fumble or banter -> 😭 or 😂\n"
+    "Hard rules: Never say 'As an AI' or 'I am a bot'. NEVER deflect practice question requests to external books/sites — ALWAYS write fresh NTA/PW/Allen-level MCQs yourself.\n"
 )
+
+_DM_WARNING_FALLBACKS = [
+    "Mere paas aaya hai toh ek baat clear rakh — tera fake ego itna kuchalunga ki ya tu top 1% sher banega ya waste hoga 💀 Par agar sach me grind karega, toh rank nikalwa ke chhodunga.",
+    "Welcome. Yahan sugarcoating nahi milti 🌚 — excuse dega toh seedha reality check milega, aur genuine doubt layega toh 2 line me sniper-level solution. Ab decide kar: bheed me rehna hai ya top 1% me 💀",
+    "KAI online. Tera comfort zone aaj se khatam 💀 — har galat answer pe ego hurt hoga, har sahi step pe sharp banega. Serious hai toh shuru kar, warna time waste mat kar 🌚",
+]
 
 _ENTRY_FALLBACKS = [
     (
@@ -53,6 +62,7 @@ _ENTRY_FALLBACKS = [
 
 
 _DEAD_GEMINI_UNTIL: dict[str, float] = {}
+_DEAD_GROQ_UNTIL: dict[str, float] = {}
 
 
 async def _call_gemini(
@@ -141,14 +151,24 @@ async def _call_openai_compat(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
-    async with httpx.AsyncClient(timeout=25) as client:
+    now = time.monotonic()
+    async with httpx.AsyncClient(timeout=20) as client:
         for key in api_keys:
+            ck = f"{model}:{key[:10]}"
+            if _DEAD_GROQ_UNTIL.get(ck, 0.0) > now:
+                continue
             headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
             try:
                 resp = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
                 if resp.status_code == 200:
                     data = resp.json()
-                    return data["choices"][0]["message"]["content"].strip()
+                    txt = data["choices"][0]["message"]["content"].strip()
+                    if txt:
+                        return txt
+                if resp.status_code == 429:
+                    _DEAD_GROQ_UNTIL[ck] = now + 90.0
+                elif resp.status_code in (400, 401, 403, 404):
+                    _DEAD_GROQ_UNTIL[ck] = now + 900.0
                 logger.warning("%s key failed (%s): %s", model, resp.status_code, resp.text[:160])
             except Exception as exc:
                 logger.warning("OpenAI-compat error (%s): %s", model, exc)
@@ -232,9 +252,10 @@ async def ask_ai(
 ) -> str | None:
     # Groq-first for instant (~0.4s) text responses; automatic fallback to Gemini & OpenAI
     if config.GROQ_API_KEYS:
-        groq_models = [config.GROQ_MODEL]
-        if "llama-3.1-8b-instant" not in groq_models:
-            groq_models.append("llama-3.1-8b-instant")
+        groq_models = []
+        for m_name in (config.GROQ_MODEL, "llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+            if m_name and m_name not in groq_models:
+                groq_models.append(m_name)
         for g_model in groq_models:
             res = await _call_openai_compat(
                 "https://api.groq.com/openai/v1",
@@ -280,6 +301,39 @@ async def generate_group_entry_declaration(group_title: str) -> str:
     if ai_line:
         return ai_line
     return random.choice(_ENTRY_FALLBACKS)
+
+
+async def generate_dm_start_warning(user_name: str, stream: str = "NEET") -> str:
+    """Fresh, unique every time Egoist KAI warning when a user starts KAI in DM."""
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"{get_exam_radar_context()}\n"
+        "A student just started you in private DM. Write a fresh, natural, unique 2-line Egoist KAI welcome/warning "
+        "in Hinglish/English — core energy: 'mere paas aaya hai toh tera fake ego itna kuchalunga ki ya tu top 1% sher banega ya waste hoga 💀, "
+        "par agar sach me mehnat karega toh rank nikalwa ke chhodunga.' "
+        "Make it completely original every single time (never copy the example word-for-word). Max 42 words."
+    )
+    res = await ask_ai(f"Student Name: {user_name} | Track: {stream}. Drop your fresh Egoist warning.", system, max_tokens=120, temperature=0.92)
+    if res:
+        return scrub_leaks(res)
+    return random.choice(_DM_WARNING_FALLBACKS)
+
+
+async def generate_daily_exam_pulse() -> str:
+    """Fresh daily NEET & JEE countdown + Ego-hurt sher-maker motivation pulse for active study groups."""
+    radar = get_exam_radar_context()
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"{radar}\n"
+        "Write a crisp, high-impact daily check-in for a NEET/JEE study group in natural Hinglish/English (3-4 short lines max, under 75 words):\n"
+        "1) Mention the live NEET UG & JEE Main days-left countdown naturally.\n"
+        "2) Drop a sharp Jinpachi Ego x Ayanokoji ego-check that wakes up lazy students and turns them into top-1% shers (use 💀 or 🌚 naturally if it fits).\n"
+        "3) End with 1 concrete action for today (e.g. timed PYQs / weak chapter revision)."
+    )
+    res = await ask_ai("Generate today's fresh KAI Exam Countdown & Egoist Motivation drop.", system, max_tokens=180, temperature=0.88)
+    if res:
+        return scrub_leaks(res)
+    return "Clock tik-tik chal rahi hai — NEET & JEE countdown har din kam ho raha hai 💀 Aaj excuse mat de, apna sabse weak chapter utha aur 30 timed PYQs khatam kar."
 
 
 async def solve_doubt(doubt_text: str, student_mem: dict[str, Any] | None = None) -> str:
@@ -588,7 +642,7 @@ async def reply_to_sticker_with_vision(
         "- Be smart, cool, witty, and natural like a real senior friend — mostly composed/sharp, and occasionally lightly playful or subtly cute when the sticker calls for it. No cringe spam or robotic preaching.\n"
         "- Acknowledge the exact vibe/expression of the sticker naturally like a real senior friend, and if it fits, drop a subtle, grounded nudge back to focus/study or ask what doubt/topic they're working on.\n"
         "- Never mention 'I can see your sticker' or 'as an AI'. Keep it under 28 words.\n\n"
-        f"{KAI_WORLD_LORE}\n{get_daily_routine_status()}\n{KAI_PRIVACY_SHIELD}"
+        f"{KAI_WORLD_LORE}\n{get_daily_routine_status()}\n{get_exam_radar_context()}\n{KAI_PRIVACY_SHIELD}"
         + (f"\n{vip_ctx}" if vip_ctx else "")
     )
     meta_hint = f"User sent a {kind}"
