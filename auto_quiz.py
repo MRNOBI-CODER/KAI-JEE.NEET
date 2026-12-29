@@ -291,7 +291,7 @@ class AutoQuizScheduler:
                 chat_id=chat_id,
                 stream=effective_stream,
                 subject=chat.get("subject") or "ALL",
-                poll_timer=int(chat.get("poll_timer") or config.DEFAULT_POLL_TIMER),
+                poll_timer=int(chat.get("poll_timer") or 0),
                 series_tag=f"{next_num}/{target}",
             )
             if sent:
