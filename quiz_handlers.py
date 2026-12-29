@@ -33,6 +33,7 @@ from question_engine import engine, normalize_subject
 from roast_engine import send_gc_reaction
 from intent_router import detect_concept_misconception, detect_intent, extract_mood_tag
 from roast_engine import send_mood_sticker
+from logger_utils import send_log
 from ui_helpers import accuracy_pct, esc, md_to_tg_html, progress_bar, sc, styled_btn, truncate_poll_text
 
 logger = logging.getLogger(__name__)
@@ -232,6 +233,7 @@ async def bot_added_to_group_handler(update: Update, context: ContextTypes.DEFAU
         ChatMemberStatus.ADMINISTRATOR,
     ):
         cfg = db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
+        await send_log(context.bot, "NEW GROUP ADDED", f"• <b>Group:</b> {esc(chat.title or str(chat.id))}\n• <b>ID:</b> <code>{chat.id}</code>")
         declaration = await generate_group_entry_declaration(chat.title or "this group")
         combined = f"{esc(declaration)}\n\n{_gc_setup_text(cfg)}"
         welcome_media = db.get_welcome_media()
@@ -485,10 +487,19 @@ async def _finish_mock_session(target_msg, user_id: int) -> None:
     missed = [r for r in results if r["status"] != "correct"]
     await target_msg.edit_text(f"<code>{sc('Evaluating NTA Score & KAI Diagnosis...')}</code>", parse_mode=ParseMode.HTML)
 
-    ai_diag = await diagnose_performance(
-        stream=session["stream"], subject=session["subject"],
-        correct=correct, wrong=wrong, skipped=skipped, missed_items=missed,
-    )
+    try:
+        ai_diag = await asyncio.wait_for(
+            diagnose_performance(
+                stream=session["stream"], subject=session["subject"],
+                correct=correct, wrong=wrong, skipped=skipped, missed_items=missed,
+            ),
+            timeout=12.0,
+        )
+    except Exception:
+        ai_diag = (
+            f"Score {nta_score}/{max_score} ({acc}% accuracy). "
+            + ("Solid run — speed aur badhao!" if acc >= 70 else "Galat questions ke NCERT concepts ek baar revise kar le, agle mock me +20 confirm.")
+        )
     db.save_mock_test(
         user_id=user_id, stream=session["stream"], subject=session["subject"], chapter=session["chapter"],
         total_questions=total_q, correct=correct, wrong=wrong, skipped=skipped,
@@ -501,7 +512,7 @@ async def _finish_mock_session(target_msg, user_id: int) -> None:
         f"<b>Correct:</b> {correct} (+{correct * 4})  |  <b>Wrong:</b> {wrong} (-{wrong})  |  <b>Skipped:</b> {skipped}\n"
         f"<b>Duration:</b> {mins}m {secs}s\n"
         f"──────────────────────\n"
-        f"<b>{sc('KAI DIAGNOSTIC')}</b>\n{esc(ai_diag[:1200])}"
+        f"<b>{sc('KAI DIAGNOSTIC')}</b>\n{md_to_tg_html(ai_diag[:1200])}"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -509,7 +520,18 @@ async def _finish_mock_session(target_msg, user_id: int) -> None:
             [styled_btn(sc("New Mock Test"), callback_data="act:mock_menu", style="primary"), styled_btn(sc("Home"), callback_data="menu:home")],
         ]
     )
-    await target_msg.edit_text(summary, parse_mode=ParseMode.HTML, reply_markup=kb)
+    try:
+        await target_msg.edit_text(summary, parse_mode=ParseMode.HTML, reply_markup=kb)
+    except TelegramError:
+        await target_msg.reply_text(summary, parse_mode=ParseMode.HTML, reply_markup=kb)
+    try:
+        await send_log(
+            target_msg.get_bot(),
+            "MOCK COMPLETED",
+            f"• <b>User:</b> <code>{user_id}</code>\n• <b>Track:</b> {session['stream']} ({session['subject']})\n• <b>Score:</b> {nta_score}/{max_score} ({acc}%)",
+        )
+    except Exception:
+        pass
 
 
 async def mock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -666,7 +688,7 @@ async def photo_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
         if not cfg.get("natural_chat_enabled", 1):
             return
         caption = (msg.caption or "").lower()
-        is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.is_bot)
+        is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
         if not (is_reply_to_bot or any(k in caption for k in ("kai", "solve", "samjha", "doubt", "ans", "explain"))):
             return
 
@@ -689,7 +711,7 @@ async def voice_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
         cfg = db.get_chat(chat.id) or {}
-        is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.is_bot)
+        is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
         if not (cfg.get("natural_chat_enabled", 1) and is_reply_to_bot):
             return
 
@@ -715,7 +737,7 @@ async def video_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
         if not cfg.get("natural_chat_enabled", 1):
             return
         caption = (msg.caption or "").lower()
-        is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.is_bot)
+        is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
         if not (is_reply_to_bot or any(k in caption for k in ("kai", "solve", "samjha", "explain", "doubt"))):
             return
 
@@ -1379,6 +1401,10 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
     clean_ans, mood = extract_mood_tag(raw_ans)
     db.append_student_chat(user.id, "user", text)
     db.append_student_chat(user.id, "kai", clean_ans)
+    try:
+        await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+    except TelegramError:
+        pass
     await msg.reply_text(md_to_tg_html(clean_ans[:3800]), parse_mode=ParseMode.HTML)
     if mood != "none" and len(clean_ans) < 350:
         auto_del = (db.get_chat(chat.id) or {}).get("auto_delete_sec", 90) if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 0
