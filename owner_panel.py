@@ -72,15 +72,14 @@ def _owner_header() -> str:
     qc = engine.get_counts()
     mongo_status = "Connected" if stats.get("mongo_active") else "SQLite Local"
     return (
-        f"╭─ <b>{sc(db.get_bot_name())} • {sc('Owner Control Center')}</b>\n"
-        f"├─────────────────────\n"
-        f"│ <b>{sc('Users')}:</b> <code>{stats['users']}</code>  ·  <b>{sc('Groups')}:</b> <code>{stats['chats']}</code> (Auto: <code>{stats['auto_chats']}</code>)\n"
-        f"│ <b>{sc('Bank')}:</b> <code>{qc['Total']} MCQs</code> (B:{qc['Biology']} C:{qc['Chemistry']} P:{qc['Physics']} M:{qc['Mathematics']})\n"
-        f"│ <b>{sc('Memory')}:</b> <code>{mongo_status}</code>  ·  <b>{sc('Maint')}:</b> <code>{'ON' if db.is_maintenance() else 'OFF'}</code>\n"
-        f"│ <b>{sc('Force-Sub')}:</b> <code>{esc(db.get_force_sub() or 'OFF')}</code>\n"
-        f"│ <b>{sc('Logger ID')}:</b> <code>{db.get_logger_id() or 'OFF'}</code>\n"
-        f"│ <b>{sc('Stickers')}:</b> <code>{len(db.get_sticker_bank())}</code>  ·  <b>{sc('Auto-Learn')}:</b> <code>{'ON' if db.get_auto_learn_stickers() else 'OFF'}</code>\n"
-        f"╰─────────────────────"
+        f"<b>{sc(db.get_bot_name())} • {sc('Owner Control Center')}</b>\n"
+        f"──────────────────────\n"
+        f"<b>{sc('Users')}:</b> <code>{stats['users']}</code> · <b>{sc('Groups')}:</b> <code>{stats['chats']}</code> (Auto: <code>{stats['auto_chats']}</code>)\n"
+        f"<b>{sc('Bank')}:</b> <code>{qc['Total']} MCQs</code> (B:{qc['Biology']} C:{qc['Chemistry']} P:{qc['Physics']} M:{qc['Mathematics']})\n"
+        f"<b>{sc('Memory')}:</b> <code>{mongo_status}</code> · <b>{sc('Maint')}:</b> <code>{'ON' if db.is_maintenance() else 'OFF'}</code>\n"
+        f"<b>{sc('Force-Sub')}:</b> <code>{esc(db.get_force_sub() or 'OFF')}</code>\n"
+        f"<b>{sc('Logger ID')}:</b> <code>{db.get_logger_id() or 'OFF'}</code>\n"
+        f"<b>{sc('Stickers')}:</b> <code>{len(db.get_sticker_bank())}</code> · <b>{sc('Auto-Learn')}:</b> <code>{'ON' if db.get_auto_learn_stickers() else 'OFF'}</code>"
     )
 
 
@@ -101,14 +100,13 @@ def _sticker_bank_view() -> tuple[str, InlineKeyboardMarkup]:
         pack_lines = ["<i>No curated stickers saved yet. Tap Import Pack or Add Sticker below.</i>"]
 
     text = (
-        f"╭─ <b>{sc('KAI • Smart Sticker Bank')}</b>\n"
-        f"├─────────────────────\n"
-        f"│ <b>{sc('Saved Stickers')}:</b> <code>{len(bank)}</code>  ·  <b>{sc('Auto-Learn')}:</b> <code>{'ON' if auto_learn else 'OFF'}</code>\n"
-        f"├─────────────────────\n"
-        f"│ <b>{sc('Saved Packs')}</b> (tap to preview):\n"
-        + "\n".join(f"│ {ln}" for ln in pack_lines)
-        + "\n╰─────────────────────\n"
-        "<i>Tip: Paste any <code>t.me/addstickers/...</code> link directly in DM or tap Import Pack below.</i>"
+        f"<b>{sc('KAI • Smart Sticker Bank')}</b>\n"
+        f"──────────────────────\n"
+        f"<b>{sc('Saved Stickers')}:</b> <code>{len(bank)}</code> · <b>{sc('Auto-Learn')}:</b> <code>{'ON' if auto_learn else 'OFF'}</code>\n"
+        f"──────────────────────\n"
+        f"<b>{sc('Saved Packs')}</b> (tap to preview):\n"
+        + "\n".join(pack_lines)
+        + "\n\n<i>Tip: Paste any <code>t.me/addstickers/...</code> link directly in DM or tap Import Pack below.</i>"
     )
     kb = InlineKeyboardMarkup(
         [
