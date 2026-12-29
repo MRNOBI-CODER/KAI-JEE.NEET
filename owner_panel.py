@@ -10,7 +10,9 @@ from telegram.error import Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
 import config
+from ai_engine import check_ai_providers
 from database import db
+from logger_utils import send_log
 from question_engine import engine
 from ui_helpers import esc, sc, styled_btn
 
@@ -24,7 +26,11 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
+                styled_btn(sc("Live AI Status"), callback_data="own:live_check", style="success"),
                 styled_btn(sc("Telemetry"), callback_data="own:stats", style="primary"),
+            ],
+            [
+                styled_btn(sc("Logger Settings"), callback_data="own:logger_menu", style="primary"),
                 styled_btn(sc(f"Maintenance: {maint}"), callback_data="own:toggle_maint", style="danger" if maint == "ON" else None),
             ],
             [
@@ -40,7 +46,7 @@ def _owner_keyboard() -> InlineKeyboardMarkup:
                 styled_btn(sc("Mood Stickers"), callback_data="own:mood_menu", style="primary"),
             ],
             [
-                styled_btn(sc("Set Logger ID"), callback_data="own:set_logger"),
+                styled_btn(sc("Set Logger Pic"), callback_data="own:set_logger_pic"),
                 styled_btn(sc("Sudo Admins"), callback_data="own:sudo_list"),
             ],
             [
@@ -140,6 +146,87 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             f"Send a Telegram Sticker to add to the <b>{mood_key.upper()}</b> mood bucket.\n\n<i>Send /cancel to abort.</i>",
             parse_mode=ParseMode.HTML,
         )
+        return
+
+    if action == "live_check":
+        await query.message.edit_text(f"<code>{sc('Testing Gemini, Groq, MongoDB & Logger...')}</code>", parse_mode=ParseMode.HTML)
+        ai_res = await check_ai_providers()
+        ai_lines = "\n".join(f"• <b>{esc(k)}:</b> <code>{esc(v)}</code>" for k, v in ai_res.items())
+        mem_status = "MongoDB Cloud ✅" if db.mongo.enabled else "SQLite Local ⚠️ (DNS/URI check)"
+        log_id = db.get_logger_id()
+        log_status = "OFF"
+        if log_id:
+            try:
+                await context.bot.send_chat_action(chat_id=log_id, action="typing")
+                log_status = f"OK ✅ ({log_id})"
+            except Exception as exc:
+                log_status = f"FAIL ❌ ({str(exc)[:60]})"
+        stats = db.get_bot_stats()
+        qc = engine.get_counts()
+        text = (
+            f"<b>{sc('KAI • LIVE SYSTEM STATUS')}</b>\n"
+            f"──────────────────────\n"
+            f"{ai_lines}\n"
+            f"• <b>Memory Engine:</b> {mem_status}\n"
+            f"• <b>Logger Group:</b> <code>{esc(log_status)}</code>\n"
+            f"• <b>Questions:</b> <b>{qc['Total']}</b> (Bio {qc.get('Biology',0)} | Chem {qc.get('Chemistry',0)} | Phy {qc.get('Physics',0)} | Maths {qc.get('Mathematics',0)})\n"
+            f"• <b>Users / Groups:</b> {stats['users']} / {stats['chats']} (Auto ON: {stats['auto_chats']})"
+        )
+        await query.message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        return
+
+    if action == "logger_menu":
+        log_id = db.get_logger_id()
+        has_pic = "SET ✅" if db.get_setting("logger_pic", "") else "Not Set"
+        kb = InlineKeyboardMarkup(
+            [
+                [
+                    styled_btn(sc("Set Logger ID"), callback_data="own:set_logger", style="primary"),
+                    styled_btn(sc("Clear ID"), callback_data="own:clear_logger", style="danger"),
+                ],
+                [
+                    styled_btn(sc("Set Logger Pic"), callback_data="own:set_logger_pic", style="primary"),
+                    styled_btn(sc("Clear Pic"), callback_data="own:clear_logger_pic", style="danger"),
+                ],
+                [styled_btn(sc("Send Test Log"), callback_data="own:test_log", style="success")],
+                [styled_btn(sc("Back to Owner Panel"), callback_data="own:back_home")],
+            ]
+        )
+        await query.message.edit_text(
+            f"<b>{sc('KAI • LOGGER SETTINGS')}</b>\n"
+            f"──────────────────────\n"
+            f"• <b>Logger Group ID:</b> <code>{log_id or 'OFF'}</code>\n"
+            f"• <b>Logger Pic:</b> {has_pic}\n\n"
+            f"<i>Sends Startup, New Group, Mock Test & Error logs automatically.</i>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
+        return
+
+    if action == "clear_logger":
+        db.delete_setting("logger_id")
+        await query.answer("Logger ID cleared.", show_alert=True)
+        await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        return
+
+    if action == "clear_logger_pic":
+        db.delete_setting("logger_pic")
+        await query.answer("Logger Pic cleared.", show_alert=True)
+        await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        return
+
+    if action == "test_log":
+        ok = await send_log(context.bot, "TEST LOG", f"• <b>Triggered by:</b> Owner (<code>{user.id}</code>)\n• <b>Status:</b> Logger working perfectly ✅")
+        await query.answer("Test log sent! ✅" if ok else "Failed — check Logger ID & bot admin rights ❌", show_alert=True)
+        return
+
+    if action == "back_home":
+        await query.message.edit_text(_owner_header(), parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
+        return
+
+    if action == "set_logger_pic":
+        _OWNER_INPUT_STATE[user.id] = "set_logger_pic"
+        await query.message.reply_text("Send a Photo to set as the <b>Logger Pic</b> (or /cancel to abort):", parse_mode=ParseMode.HTML)
         return
 
     if action == "stats":
@@ -249,6 +336,15 @@ async def handle_owner_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
         else:
             db.set_setting(key, text)
             await msg.reply_text(f"{key} updated.")
+        return True
+
+    if action == "set_logger_pic":
+        if msg.photo:
+            db.set_setting("logger_pic", msg.photo[-1].file_id)
+            await msg.reply_text("Logger Pic saved! ✅", parse_mode=ParseMode.HTML)
+        else:
+            await msg.reply_text("Please send a valid photo.")
+        _OWNER_INPUT_STATE.pop(user.id, None)
         return True
 
     if action == "set_logger":
