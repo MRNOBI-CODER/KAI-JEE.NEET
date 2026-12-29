@@ -131,7 +131,7 @@ async def _call_gemini(
                             return text_out
                     elif resp.status_code == 429:
                         # Cooldown rate-limited model for 3 min so KAI jumps straight to live fallback
-                        _DEAD_GEMINI_UNTIL[cache_k] = now + 180
+                        _DEAD_GEMINI_UNTIL[cache_k] = now + 25
                     elif resp.status_code in (400, 401, 403, 404):
                         # Cooldown invalid key/model for 15 min so KAI never lags 8s retrying it
                         _DEAD_GEMINI_UNTIL[cache_k] = now + 900
@@ -282,7 +282,7 @@ async def ask_ai(
     if res:
         return scrub_leaks(res)
     if config.OPENAI_API_KEY:
-        return await _call_openai_compat(
+        res_oa = await _call_openai_compat(
             "https://api.openai.com/v1",
             [config.OPENAI_API_KEY],
             config.OPENAI_MODEL,
@@ -291,6 +291,33 @@ async def ask_ai(
             max_tokens=max_tokens,
             temperature=temperature,
         )
+        if res_oa:
+            return scrub_leaks(res_oa)
+    # Last-chance burst recovery: clear short 429 cooldowns and try fastest live fallback once
+    now_retry = time.monotonic()
+    cleared_any = False
+    for k in [k for k, v in list(_DEAD_GEMINI_UNTIL.items()) if v - now_retry <= 30]:
+        _DEAD_GEMINI_UNTIL.pop(k, None)
+        cleared_any = True
+    for k in [k for k, v in list(_DEAD_GROQ_UNTIL.items()) if v - now_retry <= 30]:
+        _DEAD_GROQ_UNTIL.pop(k, None)
+        cleared_any = True
+    if cleared_any:
+        res_last = await _call_gemini(prompt, system, max_tokens=max_tokens, temperature=temperature)
+        if res_last:
+            return scrub_leaks(res_last)
+        if config.GROQ_API_KEYS:
+            res_g = await _call_openai_compat(
+                "https://api.groq.com/openai/v1",
+                config.GROQ_API_KEYS,
+                "llama-3.1-8b-instant",
+                prompt,
+                system,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+            if res_g:
+                return scrub_leaks(res_g)
     return None
 
 
@@ -1051,7 +1078,15 @@ async def generate_study_timetable(hours: int, stream: str, weak_chapters: list[
     res = await ask_ai(f"Build my {hours}-hour {stream} daily timetable.", system, max_tokens=680, temperature=0.45)
     if res:
         return strip_ai_slop(scrub_leaks(res), keep_formatting=True)
-    return "Timetable generator abhi busy hai — 10 sec baad dubara `/timetable` try kar."
+    b1 = max(2, round(hours * 0.4))
+    b2 = max(2, round(hours * 0.35))
+    b3 = max(1, hours - b1 - b2)
+    return (
+        f"• <b>Morning Block ({b1}h — High-Focus):</b> {weak_str} ke concepts + NCERT line-by-line + 15 solved examples.\n"
+        f"• <b>Afternoon Block ({b2}h — NTA Drill):</b> Timed {stream} PYQs (45-min sets) + har galat question Mistake Notebook mein likh.\n"
+        f"• <b>Night Block ({b3}h — Active Recall):</b> Bina book dekhe formula sheet recall + kal ke weak topics lock + 7h proper sleep.\n"
+        f"• <b>Ego Rule:</b> Phone DND pe rakh — ek bhi slot skip kiya toh aaj ka target incomplete maana jayega 💀"
+    )
 
 
 async def generate_revision_capsule(chapter: str, stream: str = "NEET/JEE") -> str:
