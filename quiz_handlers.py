@@ -18,6 +18,7 @@ from ai_engine import (
     analyze_web_link,
     analyze_youtube_lecture,
     solve_pdf_doubt,
+    solve_text_file_doubt,
     diagnose_performance,
     generate_ai_questions,
     generate_dm_start_warning,
@@ -1091,34 +1092,67 @@ async def _run_web_link_analysis(msg, user, url: str, user_note: str = "", is_gr
 
 
 async def pdf_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Read, solve, or summarize ANY uploaded PDF (up to 18 MB) in DM or Groups."""
+    """Universal Smart Document Handler: reads PDFs, text/code files (.txt/.md/.csv/.json/.py), and uncompressed video/image docs."""
     msg = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
     if not msg or not msg.document or not user or not chat:
         return
-    fname = (msg.document.file_name or "").lower()
-    mime_t = (msg.document.mime_type or "").lower()
+    doc = msg.document
+    raw_fname = doc.file_name or "file"
+    fname = raw_fname.lower()
+    mime_t = (doc.mime_type or "").lower()
     caption = (msg.caption or "").strip()
     if caption.lower().startswith("/import"):
         return
-    if not (fname.endswith(".pdf") or mime_t == "application/pdf"):
+
+    is_pdf = fname.endswith(".pdf") or mime_t == "application/pdf"
+    is_text = (
+        mime_t.startswith("text/")
+        or fname.endswith((".txt", ".md", ".csv", ".json", ".log", ".py", ".js", ".html", ".xml", ".yaml", ".yml"))
+    )
+    is_video = mime_t.startswith("video/") or fname.endswith((".mp4", ".mov", ".mkv", ".webm"))
+    is_image = mime_t.startswith("image/") or fname.endswith((".jpg", ".jpeg", ".png", ".webp"))
+
+    if not (is_pdf or is_text or is_video or is_image):
         return
+
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
         is_reply = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
         cap_l = caption.lower()
-        if not (is_reply or any(k in cap_l for k in ("kai", "solve", "read", "explain", "notes", "summary", "samjha", "pdf", "doubt"))):
+        if not (is_reply or any(k in cap_l for k in ("kai", "solve", "read", "explain", "notes", "summary", "samjha", "pdf", "doubt", "check"))):
             return
+
     if not await _check_access(update, context):
         return
-    if msg.document.file_size and msg.document.file_size > 18 * 1024 * 1024:
-        await msg.reply_text("PDF 18 MB se bada hai — relevant pages split karke ya screenshot bhej de, turant solve kar dunga.")
+
+    fsize = doc.file_size or 0
+    if is_text and fsize > 2 * 1024 * 1024:
+        await msg.reply_text("Text file 2 MB se badi hai — relevant part paste kar de.")
         return
+    if (is_pdf or is_video) and fsize > 18 * 1024 * 1024:
+        await msg.reply_text("File 18 MB se badi hai — chhota clip ya split pages bhej de, turant solve kar dunga.")
+        return
+    if is_image and fsize > 10 * 1024 * 1024:
+        await msg.reply_text("Image 10 MB se badi hai — normal photo bhej de.")
+        return
+
     user_row = db.upsert_user(user.id, user.username or "", user.full_name)
+    stream = user_row.get("stream", "NEET/JEE")
     await _send_action(context.bot, chat.id, ChatAction.TYPING)
-    tg_file = await msg.document.get_file()
-    pdf_bytes = bytes(await tg_file.download_as_bytearray())
-    ans = await solve_pdf_doubt(pdf_bytes, caption=caption, stream=user_row.get("stream", "NEET/JEE"))
+    tg_file = await doc.get_file()
+    raw_bytes = bytes(await tg_file.download_as_bytearray())
+
+    if is_pdf:
+        ans = await solve_pdf_doubt(raw_bytes, caption=caption, stream=stream)
+    elif is_text:
+        decoded = raw_bytes.decode("utf-8", errors="replace")
+        ans = await solve_text_file_doubt(decoded, filename=raw_fname, caption=caption, stream=stream)
+    elif is_video:
+        ans = await solve_video_doubt(raw_bytes, caption=caption, stream=stream)
+    else:
+        ans = await solve_photo_doubt(raw_bytes, caption=caption, stream=stream)
+
     await msg.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
 
