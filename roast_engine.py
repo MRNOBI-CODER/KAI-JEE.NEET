@@ -134,7 +134,7 @@ async def send_gc_reaction(
     combo: int = 0,
     wrong_streak: int = 0,
     media_enabled: bool = True,
-    auto_delete_sec: int = 90,
+    auto_delete_sec: int = 0,
 ) -> None:
     """Send fresh KAI natural Hinglish poll reaction + human typing delay + optional Sticker/GIF."""
     user_link = mention_html(user_id, full_name)
