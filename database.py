@@ -122,7 +122,7 @@ class Database:
                     stream TEXT DEFAULT 'BOTH',
                     subject TEXT DEFAULT 'ALL',
                     interval_minutes INTEGER DEFAULT 15,
-                    poll_timer INTEGER DEFAULT 45,
+                    poll_timer INTEGER DEFAULT 0,
                     roast_mode TEXT DEFAULT 'savage',
                     reactions_enabled INTEGER DEFAULT 1,
                     media_reactions_enabled INTEGER DEFAULT 1,
