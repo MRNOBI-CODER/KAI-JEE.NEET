@@ -119,7 +119,12 @@ async def check_and_broadcast_news(bot, *, force_latest: bool = False) -> tuple[
     db.mark_news_seen(target["id"])
     alert_html = await _format_news_alert(target)
     kb = InlineKeyboardMarkup(
-        [[styled_btn(sc("Read Official Source"), url=target["link"], style="primary")]]
+        [
+            [
+                styled_btn(sc("Read Official Source"), url=target["link"], style="primary"),
+                styled_btn(sc("Updates"), url="https://t.me/EGOxNETWORKS", style="success"),
+            ]
+        ]
     )
 
     groups_sent = 0
