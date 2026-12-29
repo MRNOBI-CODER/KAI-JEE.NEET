@@ -89,7 +89,12 @@ async def _call_gemini(
             }
         )
     parts.append({"text": prompt})
-    timeout = 50 if (inline_mime and inline_mime.startswith("video/")) else 12
+    if inline_mime and (inline_mime == "application/pdf" or inline_mime.startswith(("video/", "audio/"))):
+        timeout = 60
+    elif inline_mime and inline_mime.startswith("image/"):
+        timeout = 25
+    else:
+        timeout = 18
     now = time.monotonic()
     async with httpx.AsyncClient(timeout=timeout) as client:
         for key in keys:
@@ -584,7 +589,41 @@ async def solve_pdf_doubt(
         if res2:
             return scrub_leaks(res2)
 
+    # 3) Scanned/handwritten slide PDF fallback via pypdf embedded images -> Vision solver
+    try:
+        import io
+        from pypdf import PdfReader
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        for page in reader.pages[:3]:
+            imgs = getattr(page, "images", None) or []
+            for img in imgs:
+                data = getattr(img, "data", None)
+                if data and len(data) > 2000:
+                    return await solve_photo_doubt(data, caption=prompt, stream=stream)
+    except Exception:
+        pass
+
     return "Ye PDF abhi read nahi ho payi (heavy scanned image PDF lag rahi hai) — jis page/question me doubt hai uska screenshot bhej de, turant solve kar dunga."
+
+
+async def solve_text_file_doubt(
+    file_text: str,
+    filename: str = "file.txt",
+    caption: str = "",
+    stream: str = "NEET/JEE",
+) -> str:
+    """Read, explain, debug, or summarize any uploaded .txt/.md/.csv/.json/.py/.log file."""
+    system = (
+        f"{KAI_PERSONA_CORE}\n"
+        f"You are reading an uploaded text/notes/report file (`{filename}`) for a {stream} student.\n"
+        "Respond in natural Roman-script Hinglish/English. Answer the user's caption request directly, "
+        "or give a crisp, clear summary / key takeaways / fixes without raw LaTeX backslashes."
+    )
+    prompt = caption.strip() or f"Is file ({filename}) ko read karke main points / issues / summary crisp tarike se bata de."
+    res = await ask_ai(f"{prompt}\n\nFile ({filename}):\n{file_text[:12000]}", system, max_tokens=1100, temperature=0.35)
+    if res:
+        return scrub_leaks(res)
+    return "File read nahi ho payi abhi — thodi der baad try kar ya text paste kar de."
 
 
 async def kai_natural_chat(
