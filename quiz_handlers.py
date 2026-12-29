@@ -15,7 +15,9 @@ from telegram.ext import ContextTypes
 
 import config
 from ai_engine import (
+    analyze_web_link,
     analyze_youtube_lecture,
+    solve_pdf_doubt,
     diagnose_performance,
     generate_ai_questions,
     generate_group_entry_declaration,
@@ -25,7 +27,7 @@ from ai_engine import (
     solve_video_doubt,
     solve_voice_doubt,
 )
-from multimodal import extract_youtube_id, fetch_youtube_context
+from multimodal import extract_first_url, extract_youtube_id, fetch_url_context, fetch_youtube_context
 from auto_quiz import send_quiz_poll_to_chat
 from database import db
 from owner_panel import handle_owner_input
@@ -34,6 +36,7 @@ from question_engine import engine, normalize_subject
 from roast_engine import send_gc_reaction
 from intent_router import detect_concept_misconception, detect_intent, extract_mood_tag
 from roast_engine import send_mood_sticker
+from sticker_brain import pick_smart_sticker
 from logger_utils import send_log
 from ui_helpers import accuracy_pct, esc, md_to_tg_html, progress_bar, sc, styled_btn, truncate_poll_text
 
@@ -46,30 +49,67 @@ BOT_START_TS = time.time()
 _YT_QUIZ_CACHE: dict[str, dict[str, Any]] = {}
 
 
+def _normalize_fsub_target(raw: str) -> tuple[str | int | None, str]:
+    """Normalize force-sub channel identifier (@username, t.me/username, or -100... ID) and return (chat_id, join_url)."""
+    val = (raw or "").strip()
+    if not val:
+        return None, config.SUPPORT_CHANNEL
+    low = val.lower()
+    if low.startswith(("https://t.me/", "http://t.me/", "t.me/")):
+        slug = val.split("t.me/", 1)[1].strip().strip("/").split("?")[0]
+        if slug.startswith("+") or slug.startswith("joinchat/"):
+            return None, val if val.startswith("http") else f"https://{val}"
+        return f"@{slug}", f"https://t.me/{slug}"
+    if val.lstrip("-").isdigit():
+        return int(val), config.SUPPORT_CHANNEL
+    uname = val if val.startswith("@") else f"@{val}"
+    return uname, f"https://t.me/{uname.lstrip('@')}"
+
+
+async def _is_user_joined_fsub(bot, fsub_raw: str, user_id: int) -> bool:
+    """Return True if user is a member, OR if force-sub cannot be verified (e.g., bot not admin in channel)."""
+    target, _ = _normalize_fsub_target(fsub_raw)
+    if target is None:
+        return True
+    try:
+        member = await bot.get_chat_member(chat_id=target, user_id=user_id)
+        status = member.status
+        if status in (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
+            return True
+        if status == ChatMemberStatus.RESTRICTED and getattr(member, "is_member", False):
+            return True
+        return False
+    except TelegramError as exc:
+        # Fail-open if bot isn't admin in the channel or member list is inaccessible so joined users are never locked out
+        logger.warning("Force-sub check skipped for %s (ensure bot is admin in channel): %s", fsub_raw, exc)
+        return True
+    except Exception as exc:
+        logger.warning("Force-sub unexpected error for %s: %s", fsub_raw, exc)
+        return True
+
+
 async def _check_access(update: Update, context: ContextTypes.DEFAULT_TYPE, enforce_gc: bool = False) -> bool:
     user = update.effective_user
     msg = update.effective_message
     if not user:
         return True
 
-    if db.is_maintenance() and not db.is_sudo(user.id):
+    is_privileged = db.is_sudo(user.id) or (user.id in config.OWNER_IDS) or (user.id in config.ALIZA_USER_IDS)
+    if db.is_maintenance() and not is_privileged:
         if msg:
             await msg.reply_text("System maintenance is currently active. Please try again shortly.")
         return False
 
     fsub = db.get_force_sub()
     is_private = update.effective_chat and update.effective_chat.type == ChatType.PRIVATE
-    if fsub and not db.is_sudo(user.id) and (is_private or enforce_gc):
-        try:
-            member = await context.bot.get_chat_member(chat_id=fsub, user_id=user.id)
-            if member.status in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED):
-                raise PermissionError("Not joined")
-        except Exception:
-            join_url = f"https://t.me/{fsub.lstrip('@')}" if fsub.startswith("@") else config.SUPPORT_CHANNEL
+    if fsub and not is_privileged and (is_private or enforce_gc):
+        joined = await _is_user_joined_fsub(context.bot, fsub, user.id)
+        if not joined:
+            _, join_url = _normalize_fsub_target(fsub)
             kb = InlineKeyboardMarkup(
                 [
                     [styled_btn(sc("Join Official Channel"), url=join_url, style="primary")],
-                    [styled_btn(sc("Verify Membership"), callback_data="menu:home", style="success")],
+                    [styled_btn(sc("Verify Membership"), callback_data="act:verify_fsub", style="success")],
                 ]
             )
             if msg:
@@ -803,9 +843,93 @@ async def _run_youtube_analysis(msg, user, url_text: str) -> None:
         f"<b>{sc('YOUTUBE LECTURE BRIEF')}</b>\n"
         f"<b>{esc(yt_info['title'])}</b> · <i>{esc(yt_info['author'])}</i>\n"
         f"──────────────────────\n"
-        f"{esc(summary[:3400])}"
+        f"{md_to_tg_html(summary[:3400])}"
     )
     await wait.edit_text(out, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+async def _run_web_link_analysis(msg, user, url: str, user_note: str = "", is_group: bool = False) -> None:
+    """Handle ANY direct link (webpage/question URL, direct image URL, or direct PDF URL) smartly."""
+    user_row = db.upsert_user(user.id, user.username or "", user.full_name)
+    stream = user_row.get("stream", "NEET/JEE")
+    wait = await msg.reply_text("Reading link & extracting question/notes...")
+    info = await fetch_url_context(url)
+    if not info:
+        await wait.edit_text("Link open nahi ho paya (timeout ya site block). Question ka screenshot ya text bhej de — turant solve kar dunga.")
+        return
+
+    kind = info.get("kind")
+    if kind == "error":
+        await wait.edit_text(
+            f"Site ne direct access block kiya (<code>{esc(str(info.get('status')))}</code>). "
+            "Screenshot ya question text paste kar de — seedha solve kar dunga.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    if kind == "image":
+        ans = await solve_photo_doubt(info["bytes"], caption=user_note, stream=stream)
+        await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
+        return
+
+    if kind == "pdf":
+        ans = await solve_pdf_doubt(info["bytes"], caption=user_note, stream=stream)
+        out = (
+            f"<b>{sc('PDF LINK ANALYSIS')}</b> · <i>{esc(info.get('title', 'document.pdf'))}</i>\n"
+            f"──────────────────────\n"
+            f"{md_to_tg_html(ans[:3400])}"
+        )
+        await wait.edit_text(out, parse_mode=ParseMode.HTML)
+        return
+
+    # Webpage / Q&A link (Toppr, Doubtnut, Vedantu, Sarthaks, PW, NCERT, Wikipedia, etc.)
+    if not (info.get("text") or "").strip():
+        await wait.edit_text("Is page pe readable text nahi mila (JavaScript-only page). Question ka screenshot bhej de.")
+        return
+
+    ans = await analyze_web_link(info, user_note=user_note, stream=stream, user_id=user.id, is_group=is_group)
+    cache_key = f"w{abs(hash(info['url'])) % 10**8}"
+    _YT_QUIZ_CACHE[cache_key] = {"title": info.get("title") or info.get("domain", "Topic"), "stream": stream}
+    kb = InlineKeyboardMarkup(
+        [[styled_btn(sc("Quiz Me On This Link (3 Polls)"), callback_data=f"ytquiz:{cache_key}", style="success")]]
+    )
+    out = (
+        f"<b>{sc('LINK ANALYSIS')}</b> · <i>{esc(info.get('domain', 'Web'))}</i>\n"
+        f"<b>{esc((info.get('title') or '')[:120])}</b>\n"
+        f"──────────────────────\n"
+        f"{md_to_tg_html(ans[:3400])}"
+    )
+    await wait.edit_text(out, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+
+
+async def pdf_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Solve uploaded PDF question papers / notes in DM (non-/import)."""
+    msg = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+    if not msg or not msg.document or not user or not chat:
+        return
+    fname = (msg.document.file_name or "").lower()
+    caption = (msg.caption or "").strip()
+    if caption.lower().startswith("/import"):
+        return
+    if not fname.endswith(".pdf"):
+        return
+    if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        is_reply = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
+        if not (is_reply or "kai" in caption.lower() or "solve" in caption.lower()):
+            return
+    if not await _check_access(update, context):
+        return
+    if msg.document.file_size and msg.document.file_size > 10 * 1024 * 1024:
+        await msg.reply_text("PDF 10 MB se bada hai. Relevant page ka screenshot bhej de — turant solve kar dunga.")
+        return
+    user_row = db.upsert_user(user.id, user.username or "", user.full_name)
+    wait = await msg.reply_text("Reading PDF...")
+    tg_file = await msg.document.get_file()
+    pdf_bytes = bytes(await tg_file.download_as_bytearray())
+    ans = await solve_pdf_doubt(pdf_bytes, caption=caption, stream=user_row.get("stream", "NEET/JEE"))
+    await wait.edit_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
 
 async def yt_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -841,8 +965,10 @@ async def genquiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     engine.reload()
     await wait.delete()
     track = "JEE" if subject == "Mathematics" else "NEET"
+    chat_cfg = db.get_chat(update.effective_chat.id) or {}
+    timer_sec = int(chat_cfg.get("poll_timer", 60)) if update.effective_chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 60
     for i, q in enumerate(qs, 1):
-        msg = await context.bot.send_poll(
+        poll_kwargs = dict(
             chat_id=update.effective_chat.id,
             question=truncate_poll_text(f"[{i}/{len(qs)}] {track} | {q['subject']} — {q['chapter']}\n{q['question']}", 295),
             options=[truncate_poll_text(o, 95) for o in q["options"][:4]],
@@ -850,8 +976,10 @@ async def genquiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             correct_option_id=int(q["correct_index"]),
             explanation=truncate_poll_text(q["explanation"], 195),
             is_anonymous=False,
-            open_period=60,
         )
+        if timer_sec > 0:
+            poll_kwargs["open_period"] = max(5, min(600, timer_sec))
+        msg = await context.bot.send_poll(**poll_kwargs)
         if msg and msg.poll:
             db.save_active_poll(msg.poll.id, update.effective_chat.id, q["id"], q["subject"], q["chapter"], q["correct_index"], exam_track=track, message_id=msg.message_id)
 
@@ -1119,19 +1247,38 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
         if not qs:
             await query.message.reply_text("AI quiz generation requires GEMINI_API_KEYS or GROQ_API_KEYS.")
             return
+        chat_cfg = db.get_chat(query.message.chat_id) or {}
+        timer_sec = int(chat_cfg.get("poll_timer", 45)) if query.message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 45
         for i, q in enumerate(qs, 1):
-            p_msg = await context.bot.send_poll(
+            pk = dict(
                 chat_id=query.message.chat_id,
-                question=truncate_poll_text(f"[{i}/{len(qs)}] YT QUIZ | {q['question']}", 295),
+                question=truncate_poll_text(f"[{i}/{len(qs)}] LINK QUIZ | {q['question']}", 295),
                 options=[truncate_poll_text(o, 95) for o in q["options"][:4]],
                 type=Poll.QUIZ,
                 correct_option_id=int(q["correct_index"]),
                 explanation=truncate_poll_text(q["explanation"], 195),
                 is_anonymous=False,
-                open_period=45,
             )
+            if timer_sec > 0:
+                pk["open_period"] = max(5, min(600, timer_sec))
+            p_msg = await context.bot.send_poll(**pk)
             if p_msg and p_msg.poll:
                 db.save_active_poll(p_msg.poll.id, query.message.chat_id, q["id"], q["subject"], q["chapter"], q["correct_index"], exam_track=stream, message_id=p_msg.message_id)
+        return
+
+    if data == "act:verify_fsub":
+        fsub = db.get_force_sub()
+        is_priv = db.is_sudo(user.id) or (user.id in config.OWNER_IDS) or (user.id in config.ALIZA_USER_IDS)
+        if fsub and not is_priv:
+            joined = await _is_user_joined_fsub(context.bot, fsub, user.id)
+            if not joined:
+                await query.answer("Channel join nahi mila — pehle join karo, phir verify tap karo.", show_alert=True)
+                return
+        await query.answer("Verified! Welcome to KAI.")
+        try:
+            await query.message.edit_text(_home_text(user_row), parse_mode=ParseMode.HTML, reply_markup=_home_keyboard(user_row.get("stream", "NEET")))
+        except TelegramError:
+            pass
         return
 
     if data == "menu:home":
@@ -1356,6 +1503,18 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
         await _run_youtube_analysis(msg, user, text)
         return
 
+    direct_url = extract_first_url(text)
+    if direct_url:
+        user_note = text.replace(direct_url, "").strip()
+        await _run_web_link_analysis(
+            msg,
+            user,
+            direct_url,
+            user_note=user_note,
+            is_group=(chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)),
+        )
+        return
+
     # 3) No-Command Natural Hinglish/English Intent Router
     intent, params = detect_intent(text)
     if intent in ("pyq", "quiz"):
@@ -1443,12 +1602,15 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
     except TelegramError:
         pass
     await msg.reply_text(md_to_tg_html(clean_ans[:3800]), parse_mode=ParseMode.HTML)
-    if mood != "none" and len(clean_ans) < 350:
-        auto_del = (db.get_chat(chat.id) or {}).get("auto_delete_sec", 90) if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP) else 0
-        await send_mood_sticker(
-            bot=context.bot,
-            chat_id=chat.id,
-            mood=mood,
-            cooldown_sec=60,
-            auto_delete_sec=auto_del,
-        )
+
+    # Rare, contextual sticker ONLY from KAI's curated Sticker Bank (180s cooldown, never on long doubts)
+    async def _maybe_send_curated_sticker() -> None:
+        try:
+            fid = await pick_smart_sticker(chat.id, text, clean_ans, cooldown_sec=180)
+            if fid:
+                await msg.reply_sticker(sticker=fid)
+        except Exception:
+            pass
+
+    if len(clean_ans) < 260 and db.get_sticker_bank():
+        asyncio.create_task(_maybe_send_curated_sticker())
