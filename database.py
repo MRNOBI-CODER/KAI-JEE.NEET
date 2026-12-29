@@ -242,10 +242,10 @@ class Database:
                 """
             )
             # One-time migration: turn off legacy 90s auto-delete default so KAI stops deleting its own GC replies
-            migrated = conn.execute("SELECT value FROM settings WHERE key='v63_autodelete_off'").fetchone()
+            migrated = conn.execute("SELECT value FROM bot_settings WHERE key='v63_autodelete_off'").fetchone()
             if not migrated:
                 conn.execute("UPDATE chats SET auto_delete_sec = 0 WHERE auto_delete_sec = 90")
-                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('v63_autodelete_off', '1')")
+                conn.execute("INSERT OR REPLACE INTO bot_settings (key, value) VALUES ('v63_autodelete_off', '1')")
             _migrate("chats", {
                 "roast_mode": "TEXT DEFAULT 'savage'",
                 "reactions_enabled": "INTEGER DEFAULT 1",
@@ -1117,9 +1117,9 @@ class Database:
                 (clean_title, source_type[:32], (source_ref or "")[:300], clean_sum, int(added_by or 0), now),
             )
             row_id = int(cur.lastrowid or 0)
-        if self._mongo is not None:
+        if self.mongo is not None:
             try:
-                self._mongo["study_vault"].insert_one(
+                self.mongo["study_vault"].insert_one(
                     {
                         "id": row_id,
                         "title": clean_title,
@@ -1215,13 +1215,13 @@ class Database:
                 "UPDATE users SET referrals_count = ? WHERE user_id = ?",
                 (new_cnt, referrer_id),
             )
-        if self._mongo is not None:
+        if self.mongo is not None:
             try:
-                self._mongo["users"].update_one(
+                self.mongo["users"].update_one(
                     {"user_id": new_user_id},
                     {"$set": {"referred_by": referrer_id}},
                 )
-                self._mongo["users"].update_one(
+                self.mongo["users"].update_one(
                     {"user_id": referrer_id},
                     {"$set": {"referrals_count": new_cnt}},
                 )
