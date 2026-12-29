@@ -21,78 +21,79 @@ _STICKER_LAST_SENT: dict[int, float] = {}
 _RECENT_STICKERS_BY_CHAT: dict[int, deque[str]] = {}
 
 KAI_CORRECT_POOL = [
-    "{user} clean shot. +4 locked — isi level pe tikna hai.",
-    "Sharp, {user}. +4 aa gaye, par ek sahi se rank nahi banti — agla bhi nikal.",
-    "{user} concept clear lag raha hai. +4 pocket me.",
-    "Solid accuracy {user} (+4). Baaki log abhi options hi padh rahe hain.",
-    "{user} ne bina fumble kiye +4 utha liya. Respect.",
-    "Not bad {user}, +4 mil gaye. Speed aur badha ab.",
-    "{user} — crisp. +4 added, momentum todna mat.",
-    "Ye hui na baat {user}. +4 straight, aaj revision kaam aa raha hai.",
-    "{user} +4. Exam hall me bhi yahi composure chahiye.",
-    "Seedha target pe, {user} (+4). Silly mistake zero.",
-    "{user} +4 secured. Option elimination sharp lag raha hai.",
-    "Controlled play, {user}. +4. Next wala trap hoga, dhyan se.",
-    "{user} ne time bhi bachaya aur +4 bhi nikala.",
-    "Good catch {user} (+4). NCERT ki line yaad hai matlab.",
-    "{user} +4. Slow clap band, ab consistent rehna hai.",
-    "Ek aur +4, {user}. Consistency hi AIR banati hai.",
-    "{user} — zero hesitation, +4 confirm.",
-    "Sahi pakda {user} (+4). Is chapter pe grip strong hai.",
-    "{user} +4. Competition se ek step aage.",
-    "Clean execution {user} (+4). Overconfident mat hona bas.",
-    "{user} +4. Yahi rhythm mock test me chahiye.",
-    "Sorted, {user} (+4). Agla bhi aise hi crack kar.",
+    "{user} clean shot. +1 locked — isi level pe tikna hai.",
+    "Sharp, {user}. +1 mil gaya, par ek sahi se rank nahi banti — agla bhi nikalo.",
+    "{user} concept solid lag raha hai. +1 pocket me.",
+    "Solid accuracy {user} (+1). Baaki log abhi options hi padh rahe hain.",
+    "{user} ne bina fumble kiye +1 utha liya. Respect.",
+    "Nice one {user}, +1 done. Ab speed aur sharpen karo.",
+    "{user} — crisp. +1 added, momentum tootne mat dena.",
+    "Ye hui na baat {user}. +1 straight, revision kaam aa rahi hai.",
+    "{user} +1. Exam hall me bhi yahi composure chahiye.",
+    "Seedha target pe, {user} (+1). Silly mistake zero.",
+    "{user} +1 secured. Option elimination kaafi sharp hai.",
+    "Controlled play, {user}. +1. Agla wala trap hoga, dhyan rakhna.",
+    "{user} ne time bhi bachaya aur +1 bhi nikala.",
+    "Good catch {user} (+1). NCERT ki exact line yaad hai.",
+    "{user} +1. Consistent rehna hi asli game hai.",
+    "Ek aur +1, {user}. Consistency hi AIR banati hai.",
+    "{user} — zero hesitation, +1 confirm.",
+    "Sahi pakda {user} (+1). Is chapter pe grip strong hai.",
+    "{user} +1. Competition se ek step aage.",
+    "Clean execution {user} (+1). Overconfident mat hona bas.",
+    "{user} +1. Yahi rhythm mock test me bhi chahiye.",
+    "Sorted, {user} (+1). Agla bhi aise hi crack karo.",
 ]
 
 KAI_WRONG_POOL = [
-    "{user} -1. Guess maar ke AIIMS/IIT nahi milta, NCERT khol.",
-    "Ye kya mark kar diya {user}? -1 gaya — concept hila hua hai tera.",
-    "{user} -1. Overconfidence me galat tick kiya na? Reality check le le.",
-    "Bhai {user}, -1. Exam me aise hi rank 10,000 neeche girti hai.",
-    "{user} -1 — question dhyan se padh leta toh free ke 4 marks the.",
-    "Tukka fail ho gaya {user} (-1). Agle me dimaag laga, luck nahi.",
-    "{user} -1. Itna basic miss karega toh cutoff kaise clear hogi?",
-    "Galat, {user} (-1). Excuse mat banana, upar 💡 explanation padh.",
+    "{user} -1. Guess maar ke AIIMS/IIT nahi milta, ek baar NCERT kholo.",
+    "Ye kya mark kar diya {user}? -1 gaya — concept thoda hila hua hai.",
+    "{user} -1. Jaldi me galat tick ho gaya na? Chhota sa reality check.",
+    "{user}, -1. Exam me aise hi rank 10,000 neeche girti hai.",
+    "{user} -1 — question dhyan se padh lete toh free ka +1 tha.",
+    "Tukka fail ho gaya {user} (-1). Agle me logic lagao, luck nahi.",
+    "{user} -1. Itna basic miss hoga toh cutoff kaise clear hogi?",
+    "Galat, {user} (-1). Upar 💡 explanation dekho, turant clear hoga.",
     "{user} -1. Jaldi baazi ka tax kat gaya.",
-    "Classic NTA trap aur {user} phas gaya (-1).",
-    "{user} -1. Option A aur C me confuse hua tha na? Revise kar.",
-    "Negative marking dost nahi hai {user} (-1). Chhodna bhi ek skill hai.",
-    "{user} -1. Pen utha ke solve karta toh sahi hota.",
-    "Fumble ho gaya {user} (-1). Ab is topic ko bookmark kar le.",
-    "{user} -1 — concept aata hai par apply karna bhool gaya.",
+    "Classic NTA trap aur {user} phas gaye (-1).",
+    "{user} -1. Options me confusion ho gaya na? Ek baar revise kar lo.",
+    "Negative marking dost nahi hai {user} (-1). Skip karna bhi ek skill hai.",
+    "{user} -1. Pen utha ke rough solve kar lete toh sahi hota.",
+    "Fumble ho gaya {user} (-1). Is topic ko note karke rakh lo.",
+    "{user} -1 — concept aata hai par apply karne me slip ho gaya.",
     "Ouch {user}, -1. Aise hi silly errors dream college door kar dete hain.",
     "{user} -1. 'Almost sahi tha' exam me zero marks deta hai.",
-    "Galat track pe nikal gaya {user} (-1). Doubt ho toh poll pe reply karke puch.",
-    "{user} -1. Ego side me rakh, 10 second explanation dekh le.",
-    "Miss, {user} (-1). Speed ke chakkar me accuracy mat gira.",
+    "Galat track pe nikal gaye {user} (-1). Doubt ho toh poll pe reply karke pucho.",
+    "{user} -1. 10 second ruk ke upar explanation dekh lo, agla sahi hoga.",
+    "Miss, {user} (-1). Speed ke chakkar me accuracy mat girao.",
     "{user} -1. Koi na, abhi galti pakadna exam hall se better hai.",
-    "{user} -1. Ek line NCERT ki miss kar di tune.",
+    "{user} -1. Ek chhoti si NCERT line miss ho gayi.",
 ]
 
 KAI_WRONG_STREAK_POOL = [
-    "{user} lagatar {ws} galat (-1). Ruk ja 2 minute, pani pi aur NCERT dekh le pehle.",
-    "{user} {ws} back-to-back misses (-1). Negative marking ka world record banana hai kya?",
-    "Seriously {user}? Lagatar {ws} galat (-1). Ego side rakh aur basics revise kar.",
-    "{user} {ws} in a row wrong. Tilt mode off kar, warna confidence aur girega.",
-    "Break le {user} — {ws} galat lagatar. Doubt bhej, main 2 line me clear kar deta hoon.",
-    "{user} {ws} straight misses. Aaj concept thoda shaky hai, notes khol le.",
-    "Hold on {user} ({ws} wrong). Tukke maarna band kar aur pehle sawaal dobara padh.",
-    "{user} {ws} misses. Koi shame nahi hai — par mistake notebook me likh le abhi.",
-    "{user} lagatar {ws} negative. Main exam hall me bachane nahi aaunga — abhi fix kar.",
-    "{user} {ws} wrong back-to-back. Chal reply me 'samjha de' bol, clear karte hain.",
+    "{user} lagatar {ws} galat (-1). 2 minute ruk jao, paani piyo aur concept revise karo.",
+    "{user} {ws} back-to-back misses (-1). Negative marking ko rokna padega.",
+    "{user}, lagatar {ws} galat (-1). Thoda slow down karo aur basics dekh lo.",
+    "{user} {ws} in a row wrong. Jaldi baazi band karo, accuracy pe focus rakho.",
+    "Break lo {user} — {ws} galat lagatar. Doubt bhejo, 2 line me clear kar deta hoon.",
+    "{user} {ws} straight misses. Aaj ye topic thoda shaky hai, notes khol lo.",
+    "Hold on {user} ({ws} wrong). Tukke band karo aur sawaal dobara dhyan se padho.",
+    "{user} {ws} misses. Koi baat nahi — bas mistake notebook me note kar lo abhi.",
+    "{user} lagatar {ws} negative. Exam hall se pehle abhi fix kar lo isko.",
+    "{user} {ws} wrong back-to-back. Poll pe reply karke 'samjha de' bolo, clear karte hain.",
 ]
 
 KAI_COMBO_POOL = {
-    3: "{user} — 3 in a row (+4). Form pakad liya hai, ab rukna mat.",
-    5: "{user} 5x streak (+4). Pure GC ko peeche chhod raha hai tu.",
-    7: "{user} 7x unbroken (+4). Serious AIR energy dikh rahi hai.",
-    10: "{user} 10x streak (+4). Yeh hai actual topper mentality.",
+    3: "{user} — 3 in a row (+1). Form pakad liya hai, ab rukna mat.",
+    5: "{user} 5x streak (+1). Pure group ko peeche chhod diya.",
+    7: "{user} 7x unbroken (+1). Serious AIR energy dikh rahi hai.",
+    10: "{user} 10x streak (+1). Yeh hai actual topper mentality.",
 }
 
 
 def mention_html(user_id: int, full_name: str) -> str:
-    safe_name = esc((full_name or "Aspirant")[:28])
+    cleaned = " ".join((full_name or "Aspirant").split()).strip()
+    safe_name = esc((cleaned or "Aspirant")[:28])
     return f'<a href="tg://user?id={user_id}">{safe_name}</a>'
 
 
@@ -155,6 +156,7 @@ async def send_gc_reaction(
     )
     if ai_line:
         safe_ai = md_to_tg_html(ai_line).replace("{USER}", user_link)
+        safe_ai = safe_ai.replace("!!.", "!!").replace("!.", "!")
         if user_link not in safe_ai:
             safe_ai = f"{user_link} {safe_ai}"
         text = safe_ai
