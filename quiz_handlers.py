@@ -39,6 +39,7 @@ from intent_router import detect_concept_misconception, detect_intent, extract_m
 from roast_engine import send_mood_sticker
 from sticker_brain import extract_sticker_pack_name, import_sticker_pack, pick_smart_sticker
 from logger_utils import send_log
+from humanizer import chunk_casual_reply, compute_typing_delay
 from reality_engine import get_exam_countdowns
 from ui_helpers import accuracy_pct, esc, md_to_tg_html, progress_bar, sc, styled_btn, truncate_poll_text
 
@@ -1869,7 +1870,21 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
     db.append_student_chat(user.id, "user", text)
     db.append_student_chat(user.id, "kai", clean_ans)
     LAST_KAI_INTERACTION[(chat.id, user.id)] = time.monotonic()
-    await msg.reply_text(md_to_tg_html(clean_ans[:3800]), parse_mode=ParseMode.HTML)
+    bubbles = chunk_casual_reply(clean_ans[:3800])
+    for idx_b, bubble in enumerate(bubbles):
+        if idx_b > 0:
+            try:
+                await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+            except TelegramError:
+                pass
+            await asyncio.sleep(compute_typing_delay(bubble))
+        try:
+            if idx_b == 0:
+                await msg.reply_text(md_to_tg_html(bubble), parse_mode=ParseMode.HTML)
+            else:
+                await context.bot.send_message(chat_id=chat.id, text=md_to_tg_html(bubble), parse_mode=ParseMode.HTML)
+        except TelegramError:
+            await msg.reply_text(bubble)
 
     # Rare, contextual sticker ONLY from KAI's curated Sticker Bank (180s cooldown, never on long doubts)
     async def _maybe_send_curated_sticker() -> None:
