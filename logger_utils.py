@@ -25,10 +25,9 @@ async def send_log(bot: Bot, title: str, body: str) -> bool:
         return False
     log_pic = db.get_setting("logger_pic", "")
     text = (
-        f"╭─ <b>{sc('KAI Log')} · {esc(title)}</b>\n"
-        f"├─────────────────────\n"
-        f"{body}\n"
-        f"╰─────────────────────"
+        f"<b>{sc('KAI Log')} · {esc(title)}</b>\n"
+        f"──────────────────────\n"
+        f"{body}"
     )
     try:
         if log_pic:
@@ -78,17 +77,16 @@ async def send_error_log(
         meta_parts.append(f"Chat: <code>{chat_id}</code>")
     if user_id is not None:
         meta_parts.append(f"User: <code>{user_id}</code>")
-    meta_line = f"│ {' · '.join(meta_parts)}\n" if meta_parts else ""
+    meta_line = f"{' · '.join(meta_parts)}\n" if meta_parts else ""
 
     text = (
-        f"╭─ <b>{sc('KAI Error Alert')}</b>\n"
-        f"├─────────────────────\n"
-        f"│ <b>Where:</b> <code>{esc(where)}</code>\n"
-        f"│ <b>Error:</b> <code>{esc(err_type)}: {esc(str(exc)[:220])}</code>\n"
+        f"<b>{sc('KAI Error Alert')}</b>\n"
+        f"──────────────────────\n"
+        f"<b>Where:</b> <code>{esc(where)}</code>\n"
+        f"<b>Error:</b> <code>{esc(err_type)}: {esc(str(exc)[:220])}</code>\n"
         f"{meta_line}"
-        f"├─────────────────────\n"
-        f"<pre>{esc(short_tb)}</pre>\n"
-        f"╰─────────────────────"
+        f"──────────────────────\n"
+        f"<pre>{esc(short_tb)}</pre>"
     )
 
     sent = False
