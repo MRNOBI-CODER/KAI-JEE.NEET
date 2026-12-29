@@ -26,25 +26,21 @@ KAI_PERSONA_CORE = (
 
 _ENTRY_FALLBACKS = [
     (
-        "KAI has entered the chat. Sun lo seedha — yahan main tumhara fake ego itna kuchalunga ki ya toh tum "
-        "actual topper banoge, ya excuses ke saath waste ho jaoge 💀\n"
-        "Par agar sach me NEET/JEE crack karne ka dam hai, toh har doubt, photo, voice, video aur YouTube lecture "
-        "me main tumhare saath khada hoon. Prove your rank."
+        "KAI online. Seedhi baat — yahan tukka aur excuse dono nahi chalenge. "
+        "Galat pe reality check milega, par genuine doubt pe 2 line me concept + fastest trick.\n"
+        "Jo daily tic gaya woh seat nikalega. Polls ready hain — start karo."
     ),
     (
-        "Alright, KAI is live here. Simple rule hai — overconfidence aur tukkebazi yahan zinda nahi bachegi. "
-        "Main tumhara ego todunga taaki jo bache woh sirf pure AIR-level concept ho 💀\n"
-        "Galti pe reality check milega, aur genuine mehnat pe full senior-level support. Ready ho toh start karo."
+        "Alright, KAI joined. Kota/IIT wala simple rule hai: overconfidence chhodo, accuracy badhao. "
+        "Text, photo, voice, video ya YouTube link bhejo — baaki rank banane ka kaam saath me karte hain."
     ),
     (
-        "KAI reporting in. Dekh bhai, average rehna choice hai — yahan ya toh tum apna best version banoge, "
-        "ya phir competition me waste ho jaoge 💀\n"
-        "Doubt bhejo (text, photo, voice, video ya YT link), polls me compete karo — baaki rank nikalwane ka kaam mera."
+        "KAI is here. Average crowd ka hissa mat bano — ya toh concept sharp karo, ya negative marking me doob jao. "
+        "Competition tough hai, par har step pe honest senior-level help milegi. Let's lock in."
     ),
     (
-        "New test begins now. Main KAI hoon — tumhara fake confidence crush karna mera kaam hai, "
-        "taaki exam hall me pressure tumhe na tod sake 💀\n"
-        "Challenge hard hoga, par har step pe smartest shortcut aur honest help milegi. Let's see who actually wants a seat."
+        "New session, KAI live. Yahan fake confidence zero aur pure NCERT/JEE precision 100%. "
+        "Polls me compete karo, doubts seedha poochho — bina formal commands ke bhi main sunta hoon."
     ),
 ]
 
@@ -311,7 +307,10 @@ async def kai_natural_chat(
         f"{KAI_PERSONA_CORE}\n"
         f"{identity_line}\n"
         "Respond naturally like a real senior: crisp help on doubts/strategy, calm ego challenge on excuses, "
-        "friendly encouragement when they're genuinely grinding. Keep replies tight (1-4 lines unless solving a doubt)."
+        "friendly encouragement when they're genuinely grinding. Keep replies tight (1-4 lines unless solving a doubt). "
+        "At the very end, optionally append ONE hidden emotion tag ONLY when the vibe strongly matches: "
+        "[MOOD:hype], [MOOD:roast], [MOOD:shocked], [MOOD:study_grind], [MOOD:chill_ok], [MOOD:laugh], or [MOOD:none]. "
+        "Use [MOOD:none] for serious doubts, formulas, and explanations."
     )
     prompt = f"Recent context:\n{hist_lines}\n\nStudent says: {user_message}"
     reply = await ask_ai(prompt, system, max_tokens=380, temperature=0.68)
@@ -421,3 +420,40 @@ async def generate_ai_questions(topic: str, subject: str, exam: str = "NEET", co
     except Exception as exc:
         logger.warning("Failed to parse AI generated MCQs: %s", exc)
         return []
+
+
+_SKIP_NUDGE_FALLBACKS = [
+    "{name} bhai, 1 din skip ho gaya. {weak_part}Aaj sirf 5 question laga — streak tootne se pehle wapas aa.",
+    "Oi {name}, aaj tera ek bhi poll nahi dikha. Competition so nahi raha — {weak_part}2 minute nikal aur track pe aa.",
+    "{name} — streak {streak}d pe thi, aise waste mat kar. {weak_part}Chal ek quick quiz maar, phir break lena.",
+    "Reality check {name}: 1 din chhodna matlab 1000 rank peeche. {weak_part}5 minute de de abhi, momentum bach jayega.",
+]
+
+
+async def generate_daily_skip_nudge(
+    full_name: str,
+    streak_days: int = 0,
+    weak_chapters: list[str] | None = None,
+    stream: str = "NEET/JEE",
+) -> str:
+    """Generate a natural, non-repetitive Hinglish nudge when a student skips a full day."""
+    weak_ch = weak_chapters[0] if weak_chapters else ""
+    weak_part = f"Waise bhi tera {weak_ch} weak chal raha hai. " if weak_ch else ""
+    prompt = (
+        f"Student name: {full_name}\n"
+        f"Exam: {stream}\n"
+        f"Previous streak: {streak_days} days\n"
+        f"Weak chapter: {weak_ch or 'None yet'}\n"
+        "They skipped studying / didn't attempt any quiz for 24+ hours. "
+        "Write ONE short natural Hinglish message (1-2 sentences, max 30 words) like a sharp, caring Kota/IIT senior "
+        "pinging them personally — slightly Jinpachi Ego reality check + genuinely encouraging them to do just 5 quick questions today. "
+        "No hashtags, no quotation marks, no robotic AI tone."
+    )
+    ans = await ask_ai(prompt, KAI_PERSONA_CORE, max_tokens=90, temperature=0.85)
+    if ans:
+        return ans.strip().strip('"')
+    return random.choice(_SKIP_NUDGE_FALLBACKS).format(
+        name=full_name or "Aspirant",
+        streak=streak_days,
+        weak_part=weak_part,
+    )
