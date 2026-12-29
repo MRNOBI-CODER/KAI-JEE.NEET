@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import random
+import time
 from typing import Any
 
 import httpx
@@ -50,6 +51,9 @@ _ENTRY_FALLBACKS = [
 ]
 
 
+_DEAD_GEMINI_UNTIL: dict[str, float] = {}
+
+
 async def _call_gemini(
     prompt: str,
     system: str,
@@ -72,19 +76,29 @@ async def _call_gemini(
             }
         )
     parts.append({"text": prompt})
-    payload = {
-        "system_instruction": {"parts": [{"text": system}]},
-        "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
-    }
-    timeout = 50 if (inline_mime and inline_mime.startswith("video/")) else 14
+    timeout = 50 if (inline_mime and inline_mime.startswith("video/")) else 12
+    now = time.monotonic()
     async with httpx.AsyncClient(timeout=timeout) as client:
         for key in keys:
             models_to_try = [config.GEMINI_MODEL]
-            for fb in ("gemini-3.5-flash-lite", "gemini-2.5-flash"):
+            for fb in ("gemini-2.5-flash", "gemini-2.0-flash"):
                 if fb not in models_to_try:
                     models_to_try.append(fb)
             for mdl in models_to_try:
+                cache_k = f"{key[-6:]}:{mdl}"
+                if _DEAD_GEMINI_UNTIL.get(cache_k, 0.0) > now:
+                    continue
+                gen_cfg: dict[str, Any] = {
+                    "temperature": temperature,
+                    "maxOutputTokens": max(280, max_tokens),
+                }
+                if "2.5" in mdl:
+                    gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                payload = {
+                    "system_instruction": {"parts": [{"text": system}]},
+                    "contents": [{"role": "user", "parts": parts}],
+                    "generationConfig": gen_cfg,
+                }
                 url = (
                     f"https://generativelanguage.googleapis.com/v1beta/models/"
                     f"{mdl}:generateContent?key={key}"
@@ -93,7 +107,13 @@ async def _call_gemini(
                     resp = await client.post(url, json=payload)
                     if resp.status_code == 200:
                         data = resp.json()
-                        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                        cand = data["candidates"][0]["content"]["parts"]
+                        text_out = "".join(p.get("text", "") for p in cand if not p.get("thought")).strip()
+                        if text_out:
+                            return text_out
+                    elif resp.status_code in (400, 401, 403, 404):
+                        # Cooldown invalid key/model for 15 min so KAI never lags 8s retrying it
+                        _DEAD_GEMINI_UNTIL[cache_k] = now + 900
                     logger.warning("Gemini %s failed (%s): %s", mdl, resp.status_code, resp.text[:140])
                 except Exception as exc:
                     logger.warning("Gemini %s call error: %s", mdl, exc)
@@ -140,18 +160,20 @@ async def ask_ai(
     max_tokens: int = 850,
     temperature: float = 0.55,
 ) -> str | None:
+    # Groq-first for instant (~0.4s) text responses; automatic fallback to Gemini & OpenAI
+    if config.GROQ_API_KEYS:
+        res = await _call_openai_compat(
+            "https://api.groq.com/openai/v1",
+            config.GROQ_API_KEYS,
+            config.GROQ_MODEL,
+            prompt,
+            system,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+        if res:
+            return scrub_leaks(res)
     res = await _call_gemini(prompt, system, max_tokens=max_tokens, temperature=temperature)
-    if res:
-        return scrub_leaks(res)
-    res = await _call_openai_compat(
-        "https://api.groq.com/openai/v1",
-        config.GROQ_API_KEYS,
-        config.GROQ_MODEL,
-        prompt,
-        system,
-        max_tokens=max_tokens,
-        temperature=temperature,
-    )
     if res:
         return scrub_leaks(res)
     if config.OPENAI_API_KEY:
@@ -462,10 +484,10 @@ async def reply_to_sticker_with_vision(
             system,
             inline_bytes=sticker_bytes,
             inline_mime=mime or "image/webp",
-            max_tokens=110,
+            max_tokens=280,
             temperature=0.65,
         )
-        if res:
+        if res and len(res.strip()) >= 8 and not res.strip().endswith(","):
             return scrub_leaks(res)
 
     # Text fallback via AI router if vision unavailable
