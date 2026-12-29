@@ -72,17 +72,15 @@ def _owner_header() -> str:
     qc = engine.get_counts()
     mongo_status = "Connected" if stats.get("mongo_active") else "SQLite Local"
     return (
-        f"<b>{sc(db.get_bot_name())} • {sc('OWNER CONTROL CENTER')}</b>\n"
-        f"──────────────────────\n"
-        f"<b>Users:</b> {stats['users']}  |  <b>Groups:</b> {stats['chats']} (Auto: {stats['auto_chats']})\n"
-        f"<b>Question Bank:</b> {qc['Total']} "
-        f"(Bio {qc['Biology']} · Chem {qc['Chemistry']} · Phy {qc['Physics']} · Maths {qc['Mathematics']})\n"
-        f"<b>Memory Engine:</b> {mongo_status}\n"
-        f"<b>Force-Sub:</b> <code>{esc(db.get_force_sub() or 'OFF')}</code>\n"
-        f"<b>Logger ID:</b> <code>{db.get_logger_id() or 'OFF'}</code>\n"
-        f"<b>Sticker Bank:</b> {len(db.get_sticker_bank())} curated  |  <b>Auto-Learn:</b> {'ON' if db.get_auto_learn_stickers() else 'OFF'}\n"
-        f"<b>Maintenance:</b> {'ACTIVE' if db.is_maintenance() else 'OFF'}\n"
-        f"──────────────────────"
+        f"╭─ <b>{sc(db.get_bot_name())} • {sc('Owner Control Center')}</b>\n"
+        f"├─────────────────────\n"
+        f"│ <b>{sc('Users')}:</b> <code>{stats['users']}</code>  ·  <b>{sc('Groups')}:</b> <code>{stats['chats']}</code> (Auto: <code>{stats['auto_chats']}</code>)\n"
+        f"│ <b>{sc('Bank')}:</b> <code>{qc['Total']} MCQs</code> (B:{qc['Biology']} C:{qc['Chemistry']} P:{qc['Physics']} M:{qc['Mathematics']})\n"
+        f"│ <b>{sc('Memory')}:</b> <code>{mongo_status}</code>  ·  <b>{sc('Maint')}:</b> <code>{'ON' if db.is_maintenance() else 'OFF'}</code>\n"
+        f"│ <b>{sc('Force-Sub')}:</b> <code>{esc(db.get_force_sub() or 'OFF')}</code>\n"
+        f"│ <b>{sc('Logger ID')}:</b> <code>{db.get_logger_id() or 'OFF'}</code>\n"
+        f"│ <b>{sc('Stickers')}:</b> <code>{len(db.get_sticker_bank())}</code>  ·  <b>{sc('Auto-Learn')}:</b> <code>{'ON' if db.get_auto_learn_stickers() else 'OFF'}</code>\n"
+        f"╰─────────────────────"
     )
 
 
@@ -103,13 +101,14 @@ def _sticker_bank_view() -> tuple[str, InlineKeyboardMarkup]:
         pack_lines = ["<i>No curated stickers saved yet. Tap Import Pack or Add Sticker below.</i>"]
 
     text = (
-        f"<b>{sc('KAI • SMART STICKER BANK')}</b>\n"
-        f"──────────────────────\n"
-        f"<b>Total Curated Stickers:</b> <b>{len(bank)}</b>\n"
-        f"<b>Auto-Learn (Vision Filtered):</b> <code>{'ON' if auto_learn else 'OFF'}</code>\n\n"
-        f"<b>Saved Packs (tap pack name to preview):</b>\n"
-        + "\n".join(pack_lines)
-        + "\n\n<i>Only clean stickers matching KAI's serious + subtly playful senior vibe are saved. Junk &amp; spam are auto-skipped.</i>"
+        f"╭─ <b>{sc('KAI • Smart Sticker Bank')}</b>\n"
+        f"├─────────────────────\n"
+        f"│ <b>{sc('Saved Stickers')}:</b> <code>{len(bank)}</code>  ·  <b>{sc('Auto-Learn')}:</b> <code>{'ON' if auto_learn else 'OFF'}</code>\n"
+        f"├─────────────────────\n"
+        f"│ <b>{sc('Saved Packs')}</b> (tap to preview):\n"
+        + "\n".join(f"│ {ln}" for ln in pack_lines)
+        + "\n╰─────────────────────\n"
+        "<i>Tip: Paste any <code>t.me/addstickers/...</code> link directly in DM or tap Import Pack below.</i>"
     )
     kb = InlineKeyboardMarkup(
         [
@@ -241,7 +240,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             return True
         wait = await msg.reply_text(f"Inspecting stickers in <code>{esc(pack_ref)}</code> with Vision...", parse_mode=ParseMode.HTML)
         try:
-            saved, scanned, skipped = await import_sticker_pack(context.bot, pack_ref, max_stickers=25)
+            saved, scanned, skipped = await import_sticker_pack(context.bot, pack_ref, max_stickers=30)
             await wait.edit_text(
                 f"<b>Pack Curated</b>\n"
                 f"• Saved for KAI: <b>{saved}</b> / {scanned}\n"
@@ -369,7 +368,7 @@ async def owner_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             f"• Poll Responses: <b>{stats['answers']}</b>\n"
             f"• Mock Tests Completed: <b>{stats['mocks']}</b>\n"
             f"• Question Bank: <b>{qc['Total']}</b> (Custom: <b>{stats['custom_questions']}</b>)\n"
-            f"• Reaction Pools: +4 Stickers/GIFs ({len(db.get_media_pool('stickers_right')) + len(db.get_media_pool('gifs_right'))}) | "
+            f"• Reaction Pools: +1 Stickers/GIFs ({len(db.get_media_pool('stickers_right')) + len(db.get_media_pool('gifs_right'))}) | "
             f"-1 ({len(db.get_media_pool('stickers_wrong')) + len(db.get_media_pool('gifs_wrong'))})"
         )
         await query.message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=_owner_keyboard())
@@ -591,7 +590,7 @@ async def addpack_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     wait = await msg.reply_text(f"Inspecting <code>{esc(pack_ref)}</code> with Vision...", parse_mode=ParseMode.HTML)
     try:
-        saved, scanned, skipped = await import_sticker_pack(context.bot, pack_ref, max_stickers=25)
+        saved, scanned, skipped = await import_sticker_pack(context.bot, pack_ref, max_stickers=30)
         await wait.edit_text(
             f"<b>Pack Curated</b>\n• Saved: <b>{saved}</b> / {scanned} (Skipped: {skipped})\n"
             f"• Total Bank: <b>{len(db.get_sticker_bank())}</b>",
