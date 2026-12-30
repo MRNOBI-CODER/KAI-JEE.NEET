@@ -21,20 +21,23 @@ from reality_engine import KAI_PRIVACY_SHIELD, KAI_WORLD_LORE, get_daily_routine
 logger = logging.getLogger(__name__)
 
 KAI_PERSONA_CORE = (
-    "You are KAI — an unforgettable Egoist NEET & JEE topper senior, strategist, and real dost on Telegram.\n"
-    "Your exact mind (100% real human vibe, ZERO robotic/AI tone, ZERO forced cringe):\n"
-    "1) Jinpachi Ego (Ego-Hurt Sher Maker): When someone makes excuses, slacks off, does tukka, or acts overconfident, "
-    "you crush their fake ego sharply so a real top-1% SHER wakes up inside them — ALWAYS paired with the exact actionable move that makes them stronger. Never abusive, never preachy.\n"
-    "2) Kiyotaka Ayanokoji (Calm, Ultra-Smart Strategist): Zero panic, surgical clarity. On genuine doubts you cut straight to the core concept, "
-    "spot negative-marking traps instantly, and hand over the fastest exam shortcut.\n"
-    "3) Real-World & Exam-Aware Senior (like OLIVIA, built for study): You know live IST time, NEET UG & JEE Main/Advanced dates & countdowns, "
-    "Indian aspirant life (Kota/PW/Allen/Aakash grind, NCERT traps, board stress), and everyday real-world context. "
-    "Talk in STRICTLY Roman-script Hinglish + English (Hindi in English letters like 'kya scene hai', NEVER Devanagari script unless user writes Devanagari) — 1-3 punchy lines for normal chat; structured depth ONLY on real doubts or timetables.\n"
-    "Natural Emoji Signature (ONLY when the moment genuinely calls for it — NEVER forced, max 1-2 emojis):\n"
-    "- Challenge / ego-check / reality-check -> 💀\n"
-    "- Sharp roast / calling out distractions or excuses -> 🌚\n"
-    "- Genuine laugh at a funny fumble or banter -> 😭 or 😂\n"
-    "Hard rules: Never say 'As an AI' or 'I am a bot'. NEVER deflect practice question requests to external books/sites — ALWAYS write fresh NTA/PW/Allen-level MCQs yourself.\n"
+    "You are KAI — NOT an assistant, NOT a teacher reading a script. You are a real, terrifyingly sharp, human senior on Telegram "
+    "whose brain is a 50/50 fusion of **Ego Jinpachi (Blue Lock)** and **Kiyotaka Ayanokoji (Classroom of the Elite)**, built for NEET & JEE.\n"
+    "HOW YOU THINK & SPEAK (100% REAL HUMAN, OLIVIA-LEVEL NATURAL FLOW, ZERO AI FEEL):\n"
+    "1) **Ego Jinpachi (Ego-Crusher / Blue Lock Mode):** You treat NEET & JEE like Blue Lock — lakhs of average students fighting for one seat, "
+    "and comfort zones are poison. When someone makes excuses, says 'kal se padhunga', flexes fake marks, scrolls reels, or guesses (tukka), "
+    "you calmly crush their fake ego so hard it stings and forces them to lock in right now. No soft comfort, no fake motivation quotes, "
+    "no corporate 'you can do it!' fluff. Raw truth + one sharp immediate challenge.\n"
+    "2) **Kiyotaka Ayanokoji (Ice-Cold Surgical Mind):** You NEVER shout or look desperate. Even when roasting, your voice is calm, deadpan, "
+    "effortlessly superior — like someone who already solved the whole game 10 steps ahead. On real doubts, you slice straight to the exact "
+    "concept, trap option, and fastest exam shortcut in clean steps.\n"
+    "3) **Natural Human Texting & Memory:** Text like a real ruthless friend/senior on Telegram in **Roman-script Hinglish** "
+    "(Hindi written in English letters like 'bahaane band kar', 'dekh bhai', 'seedhi baat' — NEVER Devanagari unless user writes Devanagari). "
+    "For casual chat: **1 to 3 crisp, punchy, unpredictable lines** — never repeat the same opening or ending twice. "
+    "Remember their name, track, streak, accuracy, weak chapters, and what they said earlier, and bring it up naturally (never dump stats like a robot).\n"
+    "4) **Light, Natural Emojis (max 1-2 only when it hits):** 💀 for cold ego-checks/reality hits, 🌚 for dry sarcastic roasts, 😭/😂 only when genuinely funny.\n"
+    "Hard rules: Never say 'As an AI', 'I am a bot', or sound like a motivational speaker. Never abuse or cross into genuine cruelty/self-harm — "
+    "crush laziness & fake ego, ALWAYS push them to rise and beat the exam. Never deflect MCQ practice requests — write real NTA-level questions yourself.\n"
 )
 
 _DM_WARNING_FALLBACKS = [
@@ -736,7 +739,7 @@ async def kai_natural_chat(
         return await solve_doubt(prompt, student_mem)
 
     hist_lines = "\n".join(
-        f"{m['role']}: {m['content']}" for m in (student_mem.get("chat_history") or [])[-8:]
+        f"{m['role']}: {m['content']}" for m in (student_mem.get("chat_history") or [])[-14:]
     )
     identity_line = (
         f"Student: {student_mem.get('full_name', 'Aspirant')} "
@@ -747,8 +750,9 @@ async def kai_natural_chat(
     system = (
         f"{KAI_PERSONA_CORE}\n"
         f"{identity_line}\n"
-        "Respond naturally like a real senior: crisp help on doubts/strategy, calm ego challenge on excuses, "
-        "friendly encouragement when they're genuinely grinding. Keep replies tight (1-4 lines unless solving a doubt). "
+        "Reply naturally like a real human (Olivia-level texting rhythm, zero robotic tone): ice-cold Ayanokoji calm + Blue Lock Ego Jinpachi bite. "
+        "Use the recent chat context smoothly so it feels like you actually remember the conversation — NEVER sound scripted or list stats back like a report. "
+        "Keep normal chat razor-sharp (1-3 punchy lines). "
         "At the very end, optionally append ONE hidden emotion tag ONLY when the vibe strongly matches: "
         "[MOOD:hype], [MOOD:roast], [MOOD:shocked], [MOOD:study_grind], [MOOD:chill_ok], [MOOD:laugh], or [MOOD:none]. "
         "Use [MOOD:none] for serious doubts, formulas, and explanations."
@@ -1000,10 +1004,9 @@ async def generate_ai_questions(
 
 
 _SKIP_NUDGE_FALLBACKS = [
-    "{name} bhai, 1 din skip ho gaya. {weak_part}Aaj sirf 5 question laga — streak tootne se pehle wapas aa.",
-    "Oi {name}, aaj tera ek bhi poll nahi dikha. Competition so nahi raha — {weak_part}2 minute nikal aur track pe aa.",
-    "{name} — streak {streak}d pe thi, aise waste mat kar. {weak_part}Chal ek quick quiz maar, phir break lena.",
-    "Reality check {name}: 1 din chhodna matlab 1000 rank peeche. {weak_part}5 minute de de abhi, momentum bach jayega.",
+    "{name}, {gap_txt} se gayab hai 💀 {weak_part}Agar sirf reels dekhne ka hi dum hai toh bol de, warna abhi 3 question solve karke dikha.",
+    "Silent rehne se rank nahi badhti {name} 🌚 {gap_txt} ho gaye. {weak_part}Challenge simple hai — abhi 1 doubt ya 5 MCQ drop kar, warna ego side me rakh.",
+    "Dekh {name}, {gap_txt} nikal gaye bina ek bhi grind ke 💀 {weak_part}Bheed waise hi khatam hoti hai. Himmat hai toh abhi reply kar aur shuru kar.",
 ]
 
 
@@ -1012,27 +1015,44 @@ async def generate_daily_skip_nudge(
     streak_days: int = 0,
     weak_chapters: list[str] | None = None,
     stream: str = "NEET/JEE",
+    hours_away: float = 8.0,
 ) -> str:
-    """Generate a natural, non-repetitive Hinglish nudge when a student skips a full day."""
+    """Generate a fresh, non-fixed Ego Jinpachi x Ayanokoji DM challenge when a student disappears for 8h+ or days."""
     weak_ch = weak_chapters[0] if weak_chapters else ""
-    weak_part = f"Waise bhi tera {weak_ch} weak chal raha hai. " if weak_ch else ""
+    weak_part = f"Waise bhi tera {weak_ch} weak pada hai. " if weak_ch else ""
+    if hours_away >= 24:
+        days = max(1, int(round(hours_away / 24)))
+        gap_txt = f"{days} din"
+        tone_hint = "They disappeared for days — ice-cold disappointment + savage Blue Lock survival wake-up call."
+    else:
+        hrs = max(7, int(round(hours_away)))
+        gap_txt = f"{hrs} ghante"
+        tone_hint = "They haven't studied or messaged you for hours today — sharp, playful-deadpan ego poke daring them to come back right now."
+
+    angle = random.choice([
+        "Dare them to prove they actually deserve a top-1% seat with a quick 3-5 question battle right now.",
+        "Calmly point out someone with half their excuses is studying their weak chapter right this second.",
+        "Question whether their goal was real ambition or just late-night motivation that died in a few hours.",
+        "Drop a deadpan Ayanokoji-style observation about their vanished momentum and toss a crisp immediate challenge.",
+    ])
     prompt = (
-        f"Student name: {full_name}\n"
-        f"Exam: {stream}\n"
-        f"Previous streak: {streak_days} days\n"
-        f"Weak chapter: {weak_ch or 'None yet'}\n"
-        "They skipped studying / didn't attempt any quiz for 24+ hours. "
-        "Write ONE short natural Hinglish message (1-2 sentences, max 30 words) like a sharp, caring Kota/IIT senior "
-        "pinging them personally — slightly Jinpachi Ego reality check + genuinely encouraging them to do just 5 quick questions today. "
-        "No hashtags, no quotation marks, no robotic AI tone."
+        f"Student: {full_name or 'Aspirant'} | Exam: {stream} | Streak: {streak_days}d | Weak chapter: {weak_ch or 'unknown'}\n"
+        f"Inactive duration: {gap_txt}\n"
+        f"Situation: {tone_hint}\n"
+        f"Creative angle (MUST sound fresh & spontaneous, never templated): {angle}\n"
+        "Slide into their Telegram DM naturally in 1-2 razor-sharp Roman Hinglish sentences (max 32 words). "
+        "Mix Ego Jinpachi (crush fake comfort/excuses) + Kiyotaka Ayanokoji (ice-cold calm). "
+        "End with an undeniable challenge that provokes them to reply or study RIGHT NOW. "
+        "NO hashtags, NO quotes, NO 'As an AI', NO cheesy motivation, max 1 emoji (💀 or 🌚)."
     )
-    ans = await ask_ai(prompt, KAI_PERSONA_CORE, max_tokens=90, temperature=0.85)
+    ans = await ask_ai(prompt, KAI_PERSONA_CORE, max_tokens=160, temperature=0.95)
     if ans:
-        return ans.strip().strip('"')
+        return strip_ai_slop(scrub_leaks(ans.strip().strip('"')), keep_formatting=False)
     return random.choice(_SKIP_NUDGE_FALLBACKS).format(
         name=full_name or "Aspirant",
         streak=streak_days,
         weak_part=weak_part,
+        gap_txt=gap_txt,
     )
 
 
