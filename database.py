@@ -610,10 +610,12 @@ class Database:
                     (now_iso, int(user_id)),
                 )
 
-    def get_inactive_students(self, hours: int = 24, limit: int = 20) -> list[dict[str, Any]]:
+    def get_inactive_students(
+        self, hours: int = 8, cooldown_hours: int = 10, limit: int = 15
+    ) -> list[dict[str, Any]]:
         now = datetime.now(timezone.utc)
         cutoff = (now - timedelta(hours=hours)).isoformat()
-        nudge_cutoff = (now - timedelta(hours=24)).isoformat()
+        nudge_cutoff = (now - timedelta(hours=cooldown_hours)).isoformat()
         with _LOCK, self._conn() as conn:
             rows = conn.execute(
                 """
