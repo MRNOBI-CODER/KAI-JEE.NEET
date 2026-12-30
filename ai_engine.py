@@ -106,12 +106,15 @@ async def _call_gemini(
                 cache_k = f"{key[-6:]}:{mdl}"
                 if _DEAD_GEMINI_UNTIL.get(cache_k, 0.0) > now:
                     continue
+                is_g3 = "gemini-3" in mdl
                 gen_cfg: dict[str, Any] = {
                     "temperature": temperature,
-                    "maxOutputTokens": max(280, max_tokens),
+                    "maxOutputTokens": max(1024, max_tokens + 512) if is_g3 else max(400, max_tokens),
                 }
                 if "2.5" in mdl:
                     gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                elif is_g3:
+                    gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
                 payload = {
                     "system_instruction": {"parts": [{"text": system}]},
                     "contents": [{"role": "user", "parts": parts}],
