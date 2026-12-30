@@ -67,6 +67,45 @@ _DEAD_GEMINI_UNTIL: dict[str, float] = {}
 _DEAD_GROQ_UNTIL: dict[str, float] = {}
 
 
+async def _upload_gemini_file(
+    client: httpx.AsyncClient, api_key: str, raw_bytes: bytes, mime_type: str
+) -> str | None:
+    """Upload large (>12 MB) video/PDF/audio via Gemini Files API and poll until ACTIVE."""
+    up_url = f"https://generativelanguage.googleapis.com/upload/v1beta/files?uploadType=media&key={api_key}"
+    try:
+        resp = await client.post(
+            up_url,
+            content=raw_bytes,
+            headers={"Content-Type": mime_type or "video/mp4"},
+            timeout=90.0,
+        )
+        if resp.status_code >= 400:
+            logger.warning("Gemini Files API upload failed (%s): %s", resp.status_code, resp.text[:160])
+            return None
+        info = resp.json().get("file") or resp.json()
+        name = info.get("name", "")
+        uri = info.get("uri", "")
+        state = info.get("state", "ACTIVE")
+        for _ in range(15):
+            if state == "ACTIVE" or not name:
+                break
+            if state == "FAILED":
+                return None
+            await asyncio.sleep(1.2)
+            poll = await client.get(
+                f"https://generativelanguage.googleapis.com/v1beta/{name}?key={api_key}",
+                timeout=15.0,
+            )
+            if poll.status_code == 200:
+                pinfo = poll.json()
+                state = pinfo.get("state", state)
+                uri = pinfo.get("uri", uri)
+        return uri or None
+    except Exception as exc:
+        logger.warning("Gemini Files API upload error: %s", exc)
+        return None
+
+
 async def _call_gemini(
     prompt: str,
     system: str,
@@ -78,9 +117,10 @@ async def _call_gemini(
     keys = config.GEMINI_API_KEYS
     if not keys:
         return None
-    parts: list[dict[str, Any]] = []
-    if inline_bytes and inline_mime:
-        parts.append(
+    use_files_api = bool(inline_bytes and inline_mime and len(inline_bytes) > 12 * 1024 * 1024)
+    base_parts: list[dict[str, Any]] = []
+    if inline_bytes and inline_mime and not use_files_api:
+        base_parts.append(
             {
                 "inline_data": {
                     "mime_type": inline_mime,
@@ -88,9 +128,8 @@ async def _call_gemini(
                 }
             }
         )
-    parts.append({"text": prompt})
     if inline_mime and (inline_mime == "application/pdf" or inline_mime.startswith(("video/", "audio/"))):
-        timeout = 60
+        timeout = 90 if use_files_api else 60
     elif inline_mime and inline_mime.startswith("image/"):
         timeout = 25
     else:
@@ -98,6 +137,13 @@ async def _call_gemini(
     now = time.monotonic()
     async with httpx.AsyncClient(timeout=timeout) as client:
         for key in keys:
+            parts = list(base_parts)
+            if use_files_api and inline_bytes and inline_mime:
+                file_uri = await _upload_gemini_file(client, key, inline_bytes, inline_mime)
+                if not file_uri:
+                    continue
+                parts.append({"file_data": {"mime_type": inline_mime, "file_uri": file_uri}})
+            parts.append({"text": prompt})
             models_to_try = [config.GEMINI_MODEL]
             for fb in ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
                 if fb not in models_to_try:
