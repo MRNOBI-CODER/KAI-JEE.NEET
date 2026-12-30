@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import atexit
 import json
-import re
 import logging
+import re
 import sqlite3
+import tempfile
 import threading
+import time
+import zlib
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -18,7 +22,7 @@ _LOCK = threading.RLock()
 
 
 class MongoMemoryMirror:
-    """Optional MongoDB mirror for long-term student profiles, weak chapters & chat context."""
+    """MongoDB cloud persistence layer: full SQLite snapshot backup/restore + student memory."""
 
     def __init__(self) -> None:
         self.db = None
@@ -27,13 +31,102 @@ class MongoMemoryMirror:
         try:
             from pymongo import MongoClient
 
-            client = MongoClient(config.MONGO_URI, serverSelectionTimeoutMS=4000)
+            kwargs: dict[str, Any] = {"serverSelectionTimeoutMS": 8000}
+            if config.MONGO_URI.startswith("mongodb+srv://") or "tls=true" in config.MONGO_URI.lower():
+                try:
+                    import certifi
+                    kwargs["tlsCAFile"] = certifi.where()
+                except ImportError:
+                    pass
+            client = MongoClient(config.MONGO_URI, **kwargs)
             client.admin.command("ping")
             self.db = client[config.MONGO_DB_NAME]
-            logger.info("MongoDB long-term student memory connected (%s).", config.MONGO_DB_NAME)
+            logger.info("MongoDB cloud persistence connected (%s).", config.MONGO_DB_NAME)
         except Exception as exc:
             logger.warning("MongoDB unavailable (%s); continuing with SQLite persistence.", exc)
             self.db = None
+
+    def restore_sqlite(self, db_path: Path) -> bool:
+        """Restore full SQLite database snapshot from MongoDB on fresh Heroku dyno boot."""
+        if not self.enabled:
+            return False
+        try:
+            # Only restore if local DB does not exist yet (fresh ephemeral dyno)
+            if db_path.exists() and db_path.stat().st_size > 8192:
+                return False
+            doc = self.db.kai_cloud_backup.find_one({"_id": "sqlite_snapshot_v1"})
+            if not doc or not doc.get("data"):
+                return False
+            raw = zlib.decompress(bytes(doc["data"]))
+            if not raw.startswith(b"SQLite format 3"):
+                logger.warning("MongoDB snapshot header invalid; skipping restore.")
+                return False
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            for suffix in ("-wal", "-shm"):
+                stale = Path(f"{db_path}{suffix}")
+                if stale.exists():
+                    try:
+                        stale.unlink()
+                    except OSError:
+                        pass
+            tmp = db_path.with_suffix(".restore.tmp")
+            tmp.write_bytes(raw)
+            tmp.replace(db_path)
+            logger.info("Restored KAI SQLite DB from MongoDB cloud snapshot (%d bytes).", len(raw))
+            return True
+        except Exception as exc:
+            logger.warning("MongoDB SQLite restore skipped: %s", exc)
+            return False
+
+    def backup_sqlite(self, db_path: Path) -> bool:
+        """Create a WAL-safe compressed SQLite snapshot and persist it to MongoDB."""
+        if not self.enabled or not db_path.exists():
+            return False
+        tmp_path: Path | None = None
+        try:
+            try:
+                from bson.binary import Binary
+                wrap_bytes = Binary
+            except ImportError:
+                wrap_bytes = bytes
+
+            with tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False) as tf:
+                tmp_path = Path(tf.name)
+            with _LOCK:
+                src = sqlite3.connect(db_path, timeout=30)
+                dst = sqlite3.connect(tmp_path)
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+                    src.close()
+            raw = tmp_path.read_bytes()
+            compressed = zlib.compress(raw, level=6)
+            if len(compressed) > 14_500_000:
+                logger.warning("SQLite snapshot exceeds 14.5MB BSON safety cap (%d bytes).", len(compressed))
+                return False
+            self.db.kai_cloud_backup.update_one(
+                {"_id": "sqlite_snapshot_v1"},
+                {
+                    "$set": {
+                        "data": wrap_bytes(compressed),
+                        "raw_bytes": len(raw),
+                        "compressed_bytes": len(compressed),
+                        "updated_at": datetime.now(timezone.utc),
+                    }
+                },
+                upsert=True,
+            )
+            return True
+        except Exception as exc:
+            logger.warning("MongoDB SQLite cloud backup failed: %s", exc)
+            return False
+        finally:
+            if tmp_path and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
 
     @property
     def enabled(self) -> bool:
@@ -84,8 +177,50 @@ class Database:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.mongo = MongoMemoryMirror()
+        self._dirty = False
+        self._last_synced_mtime = 0.0
+        # Auto-restore full DB from MongoDB on fresh Heroku restart/redeploy!
+        self.mongo.restore_sqlite(self.db_path)
         self._init_schema()
         self._ensure_v5_columns()
+        if self.mongo.enabled:
+            self._last_synced_mtime = self._current_db_mtime()
+            atexit.register(self.flush_cloud_backup)
+            t = threading.Thread(target=self._cloud_sync_loop, name="kai-mongo-sync", daemon=True)
+            t.start()
+
+    def _current_db_mtime(self) -> float:
+        m = 0.0
+        for p_str in (str(self.db_path), f"{self.db_path}-wal"):
+            fp = Path(p_str)
+            if fp.exists():
+                try:
+                    m = max(m, fp.stat().st_mtime)
+                except OSError:
+                    pass
+        return m
+
+    def _mark_dirty(self, immediate: bool = False) -> None:
+        self._dirty = True
+        if immediate and self.mongo.enabled:
+            threading.Thread(target=self.flush_cloud_backup, daemon=True).start()
+
+    def flush_cloud_backup(self) -> None:
+        if not self.mongo.enabled:
+            return
+        if self.mongo.backup_sqlite(self.db_path):
+            self._dirty = False
+            self._last_synced_mtime = self._current_db_mtime()
+
+    def _cloud_sync_loop(self) -> None:
+        while True:
+            time.sleep(20)
+            try:
+                cur_m = self._current_db_mtime()
+                if self._dirty or cur_m > self._last_synced_mtime:
+                    self.flush_cloud_backup()
+            except Exception:
+                pass
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30)
@@ -287,10 +422,12 @@ class Database:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
+        self._mark_dirty(immediate=True)
 
     def delete_setting(self, key: str) -> None:
         with _LOCK, self._conn() as conn:
             conn.execute("DELETE FROM bot_settings WHERE key = ?", (key,))
+        self._mark_dirty(immediate=True)
 
     def is_maintenance(self) -> bool:
         return self.get_setting("maintenance", "0") == "1"
@@ -1117,9 +1254,10 @@ class Database:
                 (clean_title, source_type[:32], (source_ref or "")[:300], clean_sum, int(added_by or 0), now),
             )
             row_id = int(cur.lastrowid or 0)
-        if self.mongo is not None:
+        self._mark_dirty(immediate=True)
+        if self.mongo.enabled:
             try:
-                self.mongo["study_vault"].insert_one(
+                self.mongo.db["study_vault"].insert_one(
                     {
                         "id": row_id,
                         "title": clean_title,
@@ -1215,13 +1353,14 @@ class Database:
                 "UPDATE users SET referrals_count = ? WHERE user_id = ?",
                 (new_cnt, referrer_id),
             )
-        if self.mongo is not None:
+        self._mark_dirty(immediate=False)
+        if self.mongo.enabled:
             try:
-                self.mongo["users"].update_one(
+                self.mongo.db["users"].update_one(
                     {"user_id": new_user_id},
                     {"$set": {"referred_by": referrer_id}},
                 )
-                self.mongo["users"].update_one(
+                self.mongo.db["users"].update_one(
                     {"user_id": referrer_id},
                     {"$set": {"referrals_count": new_cnt}},
                 )
