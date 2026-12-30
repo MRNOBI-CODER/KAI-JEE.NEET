@@ -88,7 +88,7 @@ MARKS_WRONG: int = -1
 MARKS_SKIPPED: int = 0
 DEFAULT_POLL_TIMER: int = int(os.getenv("DEFAULT_POLL_TIMER", "0"))
 DEFAULT_AUTO_INTERVAL: int = int(os.getenv("DEFAULT_AUTO_INTERVAL", "15"))
-MAX_VIDEO_BYTES: int = 18 * 1024 * 1024  # 18 MB inline Gemini video limit
+MAX_VIDEO_BYTES: int = 20 * 1024 * 1024  # 20 MB Telegram Bot API max (uses Gemini Files API >12 MB)
 
 EXAM_STREAMS = {
     "NEET": ["Biology", "Chemistry", "Physics"],
