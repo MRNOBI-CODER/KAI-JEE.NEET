@@ -995,6 +995,28 @@ async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
 
+def _is_group_media_addressed(msg, bot_id: int, bot_username: str, caption: str, keywords: tuple[str, ...]) -> bool:
+    """Return True only if a group media message actually addresses KAI (never match 'kai' inside 'kaisa'/'kaise' or channel forwards)."""
+    is_reply_to_bot = bool(
+        msg.reply_to_message
+        and msg.reply_to_message.from_user
+        and msg.reply_to_message.from_user.id == bot_id
+    )
+    if is_reply_to_bot:
+        return True
+    # Ignore forwarded channel/group posts unless explicitly tagging @bot_username
+    cap = (caption or "").strip()
+    bot_uname = (bot_username or "").lower()
+    if bot_uname and f"@{bot_uname}" in cap.lower():
+        return True
+    if getattr(msg, "is_automatic_forward", False) or getattr(msg, "forward_origin", None) or getattr(msg, "sender_chat", None):
+        return False
+    if not cap:
+        return False
+    pattern = r"\b(" + "|".join(re.escape(k) for k in keywords) + r")\b"
+    return bool(re.search(pattern, cap, flags=re.IGNORECASE))
+
+
 async def photo_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Solve uploaded NEET/JEE question photos in DM or in GCs where GC Doubts are ON."""
     if await handle_owner_input(update, context):
@@ -1005,9 +1027,13 @@ async def photo_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not msg or not msg.photo or not user or not chat:
         return
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-        caption = (msg.caption or "").lower()
-        is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
-        if not (is_reply_to_bot or any(k in caption for k in ("kai", "solve", "samjha", "doubt", "ans", "explain"))):
+        if not _is_group_media_addressed(
+            msg,
+            context.bot.id,
+            getattr(context.bot, "username", "") or "",
+            msg.caption or "",
+            ("kai", "solve", "samjha", "doubt", "ans", "explain"),
+        ):
             return
 
     if not await _check_access(update, context):
@@ -1050,21 +1076,35 @@ async def video_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not msg or not msg.video or not user or not chat:
         return
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-        caption = (msg.caption or "").lower()
-        is_reply_to_bot = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
-        if not (is_reply_to_bot or any(k in caption for k in ("kai", "solve", "samjha", "explain", "doubt"))):
+        if not _is_group_media_addressed(
+            msg,
+            context.bot.id,
+            getattr(context.bot, "username", "") or "",
+            msg.caption or "",
+            ("kai", "solve", "samjha", "explain", "doubt"),
+        ):
             return
 
     if not await _check_access(update, context):
         return
     if msg.video.file_size and msg.video.file_size > config.MAX_VIDEO_BYTES:
-        await msg.reply_text("Video exceeds the 18 MB analysis limit. Send a shorter clip or paste a YouTube link.")
+        await msg.reply_text(
+            "Telegram Bot API max 20 MB tak video download allow karta hai. "
+            "20 MB se chhota clip bhej de ya YouTube link paste kar de — turant analyze kar dunga."
+        )
         return
 
     user_row = db.upsert_user(user.id, user.username or "", user.full_name)
     await _send_action(context.bot, chat.id, ChatAction.TYPING)
-    tg_file = await msg.video.get_file()
-    vid_bytes = bytes(await tg_file.download_as_bytearray())
+    try:
+        tg_file = await msg.video.get_file()
+        vid_bytes = bytes(await tg_file.download_as_bytearray())
+    except TelegramError:
+        await msg.reply_text(
+            "Telegram Bot API is video ko download nahi karne de raha (20 MB limit). "
+            "Thoda chhota/compressed clip ya YouTube link bhej de."
+        )
+        return
     ans = await solve_video_doubt(vid_bytes, caption=msg.caption or "", stream=user_row.get("stream", "NEET/JEE"))
     await msg.reply_text(md_to_tg_html(ans[:3800]), parse_mode=ParseMode.HTML)
 
@@ -1186,9 +1226,13 @@ async def pdf_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
 
     if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-        is_reply = bool(msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == context.bot.id)
-        cap_l = caption.lower()
-        if not (is_reply or any(k in cap_l for k in ("kai", "solve", "read", "explain", "notes", "summary", "samjha", "pdf", "doubt", "check"))):
+        if not _is_group_media_addressed(
+            msg,
+            context.bot.id,
+            getattr(context.bot, "username", "") or "",
+            caption,
+            ("kai", "solve", "read", "explain", "notes", "summary", "samjha", "pdf", "doubt", "check"),
+        ):
             return
 
     if not await _check_access(update, context):
@@ -1198,8 +1242,8 @@ async def pdf_doubt_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if is_text and fsize > 2 * 1024 * 1024:
         await msg.reply_text("Text file 2 MB se badi hai — relevant part paste kar de.")
         return
-    if (is_pdf or is_video) and fsize > 18 * 1024 * 1024:
-        await msg.reply_text("File 18 MB se badi hai — chhota clip ya split pages bhej de, turant solve kar dunga.")
+    if (is_pdf or is_video) and fsize > 20 * 1024 * 1024:
+        await msg.reply_text("Telegram Bot API max 20 MB tak file allow karta hai — chhota clip ya split pages bhej de, turant solve kar dunga.")
         return
     if is_image and fsize > 10 * 1024 * 1024:
         await msg.reply_text("Image 10 MB se badi hai — normal photo bhej de.")
@@ -1908,8 +1952,8 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
             (replied.document.file_name or "").lower().endswith(".pdf")
             or (replied.document.mime_type or "").lower() == "application/pdf"
         ):
-            if replied.document.file_size and replied.document.file_size > 18 * 1024 * 1024:
-                await msg.reply_text("PDF 18 MB se bada hai — relevant pages split karke bhej de.")
+            if replied.document.file_size and replied.document.file_size > 20 * 1024 * 1024:
+                await msg.reply_text("Telegram Bot API max 20 MB tak PDF allow karta hai — relevant pages split karke bhej de.")
                 return
             await _send_action(context.bot, chat.id, ChatAction.TYPING)
             tg_file = await replied.document.get_file()
