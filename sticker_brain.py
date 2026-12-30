@@ -27,26 +27,32 @@ _UNSAFE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Off-mindset filter: reject cheesy romance, kawaii/baby spam, or soft cringe that clashes with KAI's Egoist mind
+_OFF_MINDSET_RE = re.compile(
+    r"\b(kiss|kissing|hug|hugging|cuddle|romantic|romance|love you|i love|baby|cutie|sweetheart|darling|husband|wife|"
+    r"babe|flirt|flirting|crush|valentine|wedding|marry|heart eyes|blushing hard|uwu|kawaii|good morning love|miss you)\b",
+    re.IGNORECASE,
+)
+_OFF_MINDSET_EMOJIS = {"😘", "😍", "🥰", "💕", "💖", "💗", "💓", "💞", "💝", "❤️", "❤️‍🔥", "🌹", "🫶", "🥺", "💋", "🥵", "💑", "💏", "😻"}
+
 KAI_STICKER_CURATION_PROMPT = (
-    "You are curating stickers for KAI — a smart, cool, composed Indian NEET/JEE topper senior on Telegram "
-    "(Jinpachi Ego + Kiyotaka Ayanokoji vibe: sharp, confident, cool, dry-humored, and occasionally subtly cute/wholesome with cats or chill nods).\n"
-    "Inspect this Telegram sticker carefully:\n"
-    "1) If it has ANY vulgar/18+/NSFW content, abusive slang/gaali, cheap romantic/kissing cringe, promotional/channel ad text, "
-    "spam watermark, or ugly junk -> reply ONLY: UNSAFE\n"
-    "2) Otherwise if it fits KAI's smart, cool, witty, serious, OR occasionally cute/wholesome vibe (calm smirk, sharp stare, "
-    "cool anime/cat/Kuro reaction, coffee/study grind, nod/respect, deadpan 'seriously?', subtle playful tease, cute chill reaction) -> start with '[SAVE] '.\n"
-    "Only start with '[SKIP] ' if it is total spam, unreadable junk, or completely off-vibe.\n"
-    "After '[SAVE] ' or '[SKIP] ', write ONE short sentence (max 18 words) describing the expression and exact moment KAI would use it."
+    "You are strictly curating the sticker brain of KAI — a 50/50 fusion of **Ego Jinpachi (Blue Lock)** and **Kiyotaka Ayanokoji (Classroom of the Elite)** for NEET & JEE.\n"
+    "Inspect this Telegram sticker ruthlessly:\n"
+    "1) If it has ANY 18+/NSFW, vulgarity, gaali, promo/ad/watermark -> reply ONLY: UNSAFE\n"
+    "2) If it is cheesy romantic, kissing/hugging/hearts, cute-baby/kawaii uwu, overly soft/needy, random spam, or DOES NOT fit a cold, razor-sharp, intimidating genius egoist mindset -> start with '[SKIP] '.\n"
+    "3) ONLY if it genuinely fits KAI's cold, commanding, sharp, savage, smirk, deadpan-stare, dark-humor, Blue-Lock/anime badass, or locked-in study-grind vibe -> start with '[SAVE] '.\n"
+    "After '[SAVE] ' or '[SKIP] ', write ONE crisp sentence (max 18 words) describing the exact expression AND situation (e.g., 'ego_crush: cold glare for lazy excuses', 'smirk: calm win', 'deadpan: unimpressed stare', 'grind: locked-in focus')."
 )
 
 KAI_STICKER_PICK_PROMPT = (
-    "You are KAI (smart, cool, composed NEET/JEE topper senior — sharp and cool, with occasional playful or subtly cute reactions). "
-    "Pick ONE sticker from your saved bank when it adds real human personality to this moment.\n"
+    "You are KAI (Ego Jinpachi x Kiyotaka Ayanokoji). Pick ONE sticker ONLY when it lands like a real human reaction in this exact situation.\n"
     "Rules:\n"
-    "- For long academic formula/derivation explanations -> reply: NONE\n"
-    "- For banter, greetings, roasts, excuses, non-study distractions, wins, streaks, sticker replies, or chill vibes -> "
-    "PICK the best matching sticker number naturally (don't be overly shy — use your cool/witty/occasionally cute stickers!).\n"
-    "- Reply with ONLY the single number (e.g. '2') or 'NONE'."
+    "- Serious doubts, formulas, derivations, PDF/voice/video solutions -> reply: NONE\n"
+    "- Excuses / laziness / 'kal se padhunga' -> pick a cold glare, disappointed deadpan, or ruthless reality-check sticker.\n"
+    "- Savage roast / funny fumble -> pick a dry smirk or dark-humor reaction sticker.\n"
+    "- Earned win / real grind / streak flex -> pick a calm respect, nod, or subtle smirk sticker.\n"
+    "- If NONE of the stickers truly fit the exact emotion -> reply: NONE (never force a random sticker!).\n"
+    "- Reply with ONLY the single number (e.g. '3') or 'NONE'."
 )
 
 
@@ -57,6 +63,16 @@ def is_unsafe_sticker(desc: str, emoji: str = "", set_name: str = "") -> bool:
     if blob and _UNSAFE_RE.search(blob):
         return True
     if (emoji or "").strip() in {"🍑", "🍆", "💦", "🔞", "💋", "😘", "🥵"}:
+        return True
+    return False
+
+
+def is_off_mindset_sticker(desc: str, emoji: str = "", set_name: str = "") -> bool:
+    """Return True if a sticker is overly romantic/kawaii/soft and clashes with KAI's Ego Jinpachi x Ayanokoji mindset."""
+    if (emoji or "").strip() in _OFF_MINDSET_EMOJIS:
+        return True
+    blob = f"{desc or ''} {set_name or ''}".strip()
+    if blob and _OFF_MINDSET_RE.search(blob):
         return True
     return False
 
@@ -131,6 +147,8 @@ async def describe_and_filter_sticker(bot, sticker_obj, *, force_save: bool = Fa
     set_name = getattr(sticker_obj, "set_name", "") or ""
     if is_unsafe_sticker("", emoji, set_name):
         return False, "UNSAFE"
+    if not force_save and is_off_mindset_sticker("", emoji, set_name):
+        return False, "Skipped (off KAI Egoist mindset)"
 
     raw_bytes, mime = await fetch_sticker_media_bytes(bot, sticker_obj)
     if raw_bytes and config.GEMINI_API_KEYS:
@@ -147,10 +165,12 @@ async def describe_and_filter_sticker(bot, sticker_obj, *, force_save: bool = Fa
                 txt = resp.strip().replace("\n", " ")[:180]
                 if is_unsafe_sticker(txt, emoji, set_name):
                     return False, "UNSAFE"
+                if is_off_mindset_sticker(txt, emoji, set_name):
+                    return False, txt.replace("[SKIP]", "").replace("[SAVE]", "").strip() or "Skipped (off KAI mindset)"
                 upper = txt.upper()
                 if upper.startswith("[SKIP]"):
                     clean = txt[6:].strip()
-                    return (True, clean) if force_save else (False, clean)
+                    return False, clean
                 if upper.startswith("[SAVE]"):
                     return True, txt[6:].strip()
                 return True, txt
@@ -212,7 +232,7 @@ async def import_sticker_pack(bot, pack_name_or_url: str, max_stickers: int = 30
     skipped = 0
     for st in stickers:
         # Owner explicitly chose this pack, so force_save=True keeps clean stickers even if Vision is offline
-        ok, _ = await learn_single_sticker(bot, st, source="pack", force_save=True)
+        ok, _ = await learn_single_sticker(bot, st, source="pack", force_save=False)
         if ok:
             saved += 1
         else:
@@ -244,6 +264,7 @@ async def pick_smart_sticker(
         and item.get("file_id") != exclude_file_id
         and (not exclude_file_unique_id or item.get("file_unique_id") != exclude_file_unique_id)
         and not is_unsafe_sticker(item.get("description", ""), item.get("emoji", ""), item.get("set_name", ""))
+        and not is_off_mindset_sticker(item.get("description", ""), item.get("emoji", ""), item.get("set_name", ""))
     ]
     if not bank:
         return None
@@ -252,7 +273,7 @@ async def pick_smart_sticker(
     if not prefer_send and len(kai_reply or "") > 320:
         return None
 
-    recent = _RECENT_SMART_STICKERS.setdefault(chat_id, deque(maxlen=15))
+    recent = _RECENT_SMART_STICKERS.setdefault(chat_id, deque(maxlen=20))
     candidates = [item for item in bank if item["file_id"] not in recent] or list(bank)
     random.shuffle(candidates)
     sample = candidates[:24]
