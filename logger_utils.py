@@ -64,6 +64,22 @@ async def send_error_log(
     Rate-limited per (where, error_type) so it never floods.
     """
     err_type = type(exc).__name__
+    err_str = str(exc)
+    # Never spam Logger group with normal Telegram long-polling reconnect noise
+    if err_type in ("NetworkError", "TimedOut") or any(
+        tok in err_str
+        for tok in (
+            "httpx.ReadError",
+            "httpx.RemoteProtocolError",
+            "httpx.ConnectError",
+            "httpx.ReadTimeout",
+            "Query is too old",
+            "Message is not modified",
+            "Timed out",
+        )
+    ):
+        logger.debug("Suppressed transient error alert (%s): %s", err_type, err_str[:120])
+        return False
     dedup_key = f"{where}:{err_type}"
     now = time.monotonic()
     if now - _ERROR_COOLDOWN.get(dedup_key, 0.0) < cooldown_sec:
