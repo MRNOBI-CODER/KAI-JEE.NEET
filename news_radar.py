@@ -7,6 +7,7 @@ import hashlib
 import logging
 import re
 import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus
 
 import httpx
@@ -20,10 +21,24 @@ from ui_helpers import esc, md_to_tg_html, sc, styled_btn
 
 logger = logging.getLogger("kai-news")
 
-_RSS_QUERIES = [
-    "NEET UG 2026 NTA official notification OR exam date OR admit card OR registration",
-    "JEE Main 2026 NTA official notice OR admit card OR result OR registration",
-]
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _get_rss_queries(now_ist: datetime | None = None) -> list[str]:
+    """Build dynamic year-aware NTA/NEET/JEE RSS queries (auto-rolls over every year forever)."""
+    cur = now_ist or datetime.now(_IST)
+    y = cur.year
+    # From Sept–Dec, upcoming year's registration/schedule notices start dropping alongside current year's counselling
+    year_expr = f"({y} OR {y + 1})" if cur.month >= 9 else str(y)
+    return [
+        f"NEET UG {year_expr} NTA official notification OR exam date OR admit card OR registration OR counselling",
+        f"JEE Main {year_expr} NTA official notice OR admit card OR result OR registration OR city slip",
+        f"JEE Advanced {year_expr} OR NMC OR JoSAA OR MCC official notice OR schedule OR cutoff",
+    ]
+
+
+# Backward-compatible snapshot at import time (fetch_latest_exam_news always calls _get_rss_queries() live)
+_RSS_QUERIES = _get_rss_queries()
 
 _MUST_MATCH_KEYWORDS = (
     "neet", "jee", "nta", "nmc", "mcc", "josaa", "jeemain", "neet.nta",
@@ -88,7 +103,7 @@ async def fetch_latest_exam_news(limit: int = 5) -> list[dict[str, str]]:
     headers = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36"}
 
     async with httpx.AsyncClient(timeout=12, follow_redirects=True, headers=headers) as client:
-        for q in _RSS_QUERIES:
+        for q in _get_rss_queries():
             url = f"https://news.google.com/rss/search?q={quote_plus(q)}&hl=en-IN&gl=IN&ceid=IN:en"
             try:
                 resp = await client.get(url)
