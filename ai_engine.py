@@ -1171,3 +1171,262 @@ async def generate_revision_capsule(chapter: str, stream: str = "NEET/JEE") -> s
     if res:
         return strip_ai_slop(scrub_leaks(res), keep_formatting=True)
     return f"Revision capsule for <b>{chapter}</b> abhi load nahi hua — 10 sec baad `/revision` dubara try kar."
+
+
+async def generate_daily_ego_challenge(
+    name: str,
+    stream: str,
+    attempted: int,
+    correct: int,
+    wrong: int,
+    accuracy: int,
+    nta_score: int,
+    daily_rank: int,
+    total_ranked: int,
+    streak: int,
+    weak_subject: str = "",
+    weak_chapter: str = "",
+) -> str:
+    """Generate KAI's natural competitive senior Hinglish daily scorecard challenge."""
+    first = (name or "Aspirant").split()[0][:20]
+    weak_hint = weak_chapter or weak_subject or ("Biology" if stream == "NEET" else "Physics")
+
+    if attempted == 0:
+        tier = "MISSED_ALL_QUIZZES"
+        fallback = (
+            f"Aaj 0 questions, {first}? Jab tu break pe tha, baaki aspirants 30+ MCQs complete kar chuke hain. "
+            f"Kal ka wait mat kar — abhi 5-question comeback drill maar aur apna {stream} streak wapas pakad!"
+        )
+    elif accuracy < 55 or nta_score <= 0 or (total_ranked >= 4 and daily_rank > max(3, total_ranked // 2)):
+        tier = "LOW_SCORE_OR_LOW_RANK"
+        fallback = (
+            f"{accuracy}% accuracy ({nta_score} pts, Rank #{daily_rank or '?'}) pe rukna nahi hai, {first}. "
+            f"{weak_hint} abhi weak link bana hua hai — tera challenge hai: kal {weak_hint} ke 10 MCQs mein 80%+ score karke dikha!"
+        )
+    elif accuracy < 80:
+        tier = "AVERAGE_NEEDS_PUSH"
+        fallback = (
+            f"{accuracy}% theek hai {first}, par {stream} mein top rank ke liye average se upar jaana padega. "
+            f"Kal {weak_hint} revise kar aur leaderboard ke Top 3 mein ghus ke dikha."
+        )
+    else:
+        tier = "TOP_PERFORMER"
+        fallback = (
+            f"Solid consistency aaj, {first} — {accuracy}% accuracy ({nta_score} pts). "
+            f"Par relax mat hona, asli test kal apni rank defend karne mein hai!"
+        )
+
+    prompt = (
+        f"Student: {first} | Exam: {stream} | Status: {tier}\n"
+        f"Today: {attempted} Qs attempted ({correct} right, {wrong} wrong), {accuracy}% accuracy, "
+        f"NTA Score {nta_score}, Daily Rank #{daily_rank}/{total_ranked}, Streak {streak}d, Weak Area: {weak_hint}.\n\n"
+        "Write a SHORT (2 to 3 crisp sentences, max 55 words) natural Hinglish message in KAI's competitive senior-mentor persona:\n"
+        "- Sound like a sharp, motivating senior who challenges the student's pride and ambition to push harder and become stronger.\n"
+        "- If MISSED_ALL_QUIZZES or LOW_SCORE_OR_LOW_RANK: give a bold wake-up call (respectful, zero insults) plus ONE concrete target challenge for tomorrow.\n"
+        "- If AVERAGE or TOP_PERFORMER: challenge them to break into Top 3 or defend #1 tomorrow.\n"
+        "- Plain natural text only (no markdown headings, no bullet lists, no hashtags)."
+    )
+    try:
+        res = await ask_ai(prompt, system=KAI_PERSONA_CORE, max_tokens=160, temperature=0.72)
+        if res and len(res.strip()) >= 15:
+            return res.strip()[:420]
+    except Exception:
+        pass
+    return fallback
+
+
+async def generate_ego_ayanokoji_dm(
+    name: str,
+    stream: str,
+    attempted: int,
+    correct: int,
+    wrong: int,
+    accuracy: int,
+    nta_score: int,
+    daily_rank: int,
+    total_ranked: int,
+    streak: int,
+    weak_subject: str = "",
+    weak_chapter: str = "",
+) -> str:
+    """Generate a cold, surgical, natural Jinpachi Ego + Kiyotaka Ayanokoji style Hinglish DM (zero robotic template feel)."""
+    first = (name or "Aspirant").split()[0][:20]
+    weak_hint = weak_chapter or weak_subject or ("Biology" if stream == "NEET" else "Physics")
+
+    if attempted == 0:
+        tier = "MISSED_TODAY"
+        fallback = (
+            f"{first}, aaj ek bhi question touch nahi kiya? Interesting. "
+            f"Jab tu comfort zone mein baitha tha, tera competition silently aage nikal chuka hai — aur tujhe feel bhi nahi hua. "
+            f"Agar sach mein un top 1% mein aana hai, toh kal bahane chhod aur 15 {stream} questions se start kar. "
+            f"Warna bheed ka hissa banke rehna bhi ek choice hi hai."
+        )
+    elif accuracy < 55 or nta_score <= 0 or (total_ranked >= 4 and daily_rank > max(3, total_ranked // 2)):
+        tier = "WEAK_OR_LOW_RANK"
+        fallback = (
+            f"{first}, {accuracy}% accuracy aur Rank #{daily_rank or '?'} — honestly, ye dekh ke surprise nahi hua, bas clear ho gaya ki abhi tu serious nahi hai. "
+            f"{weak_hint} teri weakness nahi hai, teri laziness ka proof hai. "
+            f"Main tujhe sugarcoat karke motivate nahi karunga — agar tere andar thoda bhi ego bacha hai, toh kal {weak_hint} ke 10 questions mein 80%+ laa ke mujhe galat prove kar."
+        )
+    elif accuracy < 80:
+        tier = "AVERAGE_TRAP"
+        fallback = (
+            f"{first}, {accuracy}% ({nta_score} pts) pe satisfy ho raha hai? "
+            f"Average log hi sabse pehle eliminate hote hain — na wo poora fail hote hain, na kabhi select. "
+            f"Kal {weak_hint} ko dissect kar aur Top 3 mein aa ke dikha, tab baat karenge."
+        )
+    else:
+        tier = "TOP_EGOIST"
+        fallback = (
+            f"{first}, {accuracy}% accuracy aur {nta_score} pts — clean execution. "
+            f"Par ek fact yaad rakhna: top pe pahunchne se zyada mushkil wahan tikna hota hai. "
+            f"Jis din tu relax hua, koi aur teri seat le jayega — kal bhi yahi cold precision chahiye."
+        )
+
+    ego_system = (
+        "You are KAI — a blend of Jinpachi Ego (Blue Lock) and Kiyotaka Ayanokoji (Classroom of the Elite) as a real, sharp Indian NEET/JEE senior.\n"
+        "Voice rules:\n"
+        "- Speak in raw, natural, conversational Hinglish — NEVER sound like a bot, teacher, or motivational poster.\n"
+        "- Calm, cold, surgical observation (Ayanokoji) + sharp ego-awakening challenge (Jinpachi Ego).\n"
+        "- Zero emojis spam, zero bullet points, zero headings, zero clichés ('you can do it', 'keep going', 'all the best').\n"
+        "- Zero abusive slurs or personal harassment — attack only their complacency, comfort zone, and weak score so their competitive ego wakes up and makes them stronger.\n"
+        "- Length: 3 to 4 crisp, flowing human sentences (50 to 75 words max). Weave their exact stats naturally into the speech."
+    )
+    prompt = (
+        f"Student first name: {first}\n"
+        f"Exam: {stream} | Tier: {tier}\n"
+        f"Today's stats: {attempted} attempted ({correct} right, {wrong} wrong), {accuracy}% accuracy, "
+        f"NTA score {nta_score}, Daily Rank #{daily_rank}/{total_ranked}, Streak {streak} days, Weak spot: {weak_hint}.\n\n"
+        "Write KAI's direct late-evening DM to this student right now. End with ONE sharp, concrete challenge for tomorrow."
+    )
+    try:
+        res = await ask_ai(prompt, system=ego_system, max_tokens=200, temperature=0.82)
+        if res and len(res.strip()) >= 20:
+            return res.strip()[:520]
+    except Exception:
+        pass
+    return fallback
+
+
+async def generate_smart_ego_dm(
+    name: str,
+    stream: str,
+    time_phase: str,
+    ist_clock: str,
+    trigger_mode: str,
+    attempted: int,
+    correct: int,
+    wrong: int,
+    accuracy: int,
+    nta_score: int,
+    daily_rank: int,
+    total_ranked: int,
+    streak: int,
+    weak_subject: str = "",
+    weak_chapter: str = "",
+    yest_attempted: int = 0,
+    yest_accuracy: int = 0,
+    trend: str = "STEADY",
+    lifetime_accuracy: int = 0,
+    points_to_top3: int = 0,
+    peak_window: str = "",
+    recent_topic: str = "",
+) -> str:
+    """Time-aware, user-data-intelligent Jinpachi Ego + Kiyotaka Ayanokoji DM generator (zero robotic template feel)."""
+    first = (name or "Aspirant").split()[0][:20]
+    weak_hint = weak_chapter or weak_subject or ("Biology" if stream == "NEET" else "Physics")
+
+    if trigger_mode == "MORNING":
+        if yest_attempted == 0:
+            fallback = (
+                f"{first}, subah ho gayi — kal poora din 0 questions pe nikal diya tha. "
+                f"Aaj bhi wahi pattern repeat karna hai ya sach mein {stream} ke liye serious hona hai? "
+                f"Pehla target simple hai: dopahar se pehle {weak_hint} ke 10 questions khatam kar."
+            )
+        else:
+            fallback = (
+                f"{first}, kal {yest_accuracy}% pe ruka tha aur {weak_hint} mein atak gaya tha. "
+                f"Subah ka dimaag sabse sharp hota hai — aaj pehle {weak_hint} tod, baaki sab baad mein. "
+                f"Raat ke leaderboard pe tera naam upar dikhna chahiye."
+            )
+    elif trigger_mode == "EVENING":
+        fallback = (
+            f"{first}, shaam ke {ist_clock} ho gaye aur aaj abhi tak tera score 0 hai. "
+            f"9 baje nightly board aayega — abhi bhi time hai ki absent list mein tag hone se bach jaye. "
+            f"Abhi {weak_hint} ke 8 questions maar aur apni streak zinda rakh."
+        )
+    elif attempted == 0:
+        if yest_attempted > 0:
+            fallback = (
+                f"{first}, kal {yest_attempted} questions karke aaj seedha 0 pe gayab? Interesting. "
+                f"Ek din ka josh aur agle din comfort zone — yahi reason hai ki 99% log cutoff ke paas aake bahar ho jaate hain. "
+                f"Kal subah {weak_hint} se start kar aur dikha ki tu sirf ek din ka player nahi hai."
+            )
+        else:
+            fallback = (
+                f"{first}, lagatar silence — aaj bhi ek question touch nahi kiya. "
+                f"Jab tu aaram se baitha hai, koi aur teri {stream} seat ke liye {weak_hint} ghis raha hai. "
+                f"Agar sach mein top 1% chahiye, toh kal bahane chhod aur kam se kam 15 questions complete kar."
+            )
+    elif accuracy < 55 or nta_score <= 0 or (total_ranked >= 4 and daily_rank > max(3, total_ranked // 2)):
+        drop_line = (
+            f"Kal {yest_accuracy}% pe tha aur aaj seedha {accuracy}% pe gir gaya — consistency kahan gayi?"
+            if trend == "DROPPED" and yest_attempted > 0
+            else f"{accuracy}% accuracy aur Rank #{daily_rank or '?'} — ye score nahi, teri laziness ka data hai."
+        )
+        fallback = (
+            f"{first}, {drop_line} "
+            f"{weak_hint} baar-baar tera score gira raha hai aur tu abhi bhi usko ignore kar raha hai. "
+            f"Agar thoda bhi ego bacha hai, toh kal {weak_hint} ke 10 questions mein 80%+ laa ke mujhe galat prove kar."
+        )
+    elif accuracy < 80:
+        gap_line = (
+            f"Top 3 se bas {points_to_top3} points door hai, par average mindset tujhe wahan pahunchne nahi dega."
+            if points_to_top3 > 0
+            else f"Average log hi sabse pehle eliminate hote hain — na poora fail, na kabhi select."
+        )
+        fallback = (
+            f"{first}, {accuracy}% ({nta_score} pts) pe khush ho raha hai? {gap_line} "
+            f"Kal {weak_hint} clean kar aur Top 3 mein ghus ke dikha, tab baat karenge."
+        )
+    else:
+        fallback = (
+            f"{first}, {accuracy}% accuracy aur {nta_score} pts — clean execution. "
+            f"Par ek cold fact yaad rakhna: top pe pahunchne se zyada mushkil wahan tikna hota hai. "
+            f"Jis din tu relax hua, koi aur teri jagah le lega — kal bhi yahi precision chahiye."
+        )
+
+    data_dossier = (
+        f"Current IST Time: {ist_clock} ({time_phase}) | Trigger: {trigger_mode}\n"
+        f"Student: {first} | Exam: {stream} | Streak: {streak}d\n"
+        f"Today (last 24h): {attempted} Qs ({correct} right, {wrong} wrong), {accuracy}% accuracy, "
+        f"NTA score {nta_score}, Rank #{daily_rank}/{total_ranked}\n"
+        f"Yesterday (24-48h ago): {yest_attempted} Qs, {yest_accuracy}% accuracy | Trend: {trend}\n"
+        f"Lifetime Accuracy: {lifetime_accuracy}% | Points behind Top 3: {points_to_top3}\n"
+        f"Primary Weak Spot: {weak_hint}\n"
+        f"Usual Study Habit: {peak_window or 'Unknown'}\n"
+        + (f"Recent Chat Context: {recent_topic}\n" if recent_topic else "")
+    )
+
+    ego_system = (
+        "You are KAI — a 50/50 blend of Jinpachi Ego (Blue Lock) and Kiyotaka Ayanokoji (Classroom of the Elite) acting as a real, terrifyingly sharp Indian NEET/JEE senior.\n"
+        "CORE RULES (ZERO ROBOTIC / TIN-CAN FEEL):\n"
+        "- Speak in raw, natural, conversational Roman-script Hinglish (never Devanagari, never corporate English).\n"
+        "- Match the EXACT time of day naturally (Morning = sharp target-lock; Afternoon = crush midday laziness; Evening = pre-9PM cutoff pressure; Night = cold daily verdict + tomorrow's ego dare; Late Night = deadpan Ayanokoji observation).\n"
+        "- SMART DATA USE: Look at the student's dossier (yesterday vs today trend, weak chapter, gap to Top 3, study habit, recent chat). Pick ONLY the 1-2 sharpest facts and weave them naturally like a human who actually notices everything — NEVER list stats like a report.\n"
+        "- Cold, surgical Ayanokoji calm + Jinpachi Ego competitive bite that wakes up their pride and makes them stronger.\n"
+        "- Zero emoji spam (max 1 subtle 💀 or 🌚 only if natural, or none), zero bullet lists, zero headings, zero clichés ('you can do it', 'keep it up', 'all the best').\n"
+        "- Zero abusive slurs or personal harassment — target ONLY their comfort zone, excuses, inconsistency, and weak chapters.\n"
+        "- Length: 3 to 4 crisp, flowing human sentences (45 to 75 words max). End with ONE sharp, concrete challenge."
+    )
+    prompt = (
+        f"{data_dossier}\n"
+        "Write KAI's direct, natural Telegram DM to this student right now."
+    )
+    try:
+        res = await ask_ai(prompt, system=ego_system, max_tokens=210, temperature=0.84)
+        if res and len(res.strip()) >= 20:
+            return strip_ai_slop(scrub_leaks(res.strip().strip('"')), keep_formatting=False)[:520]
+    except Exception:
+        pass
+    return fallback
