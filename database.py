@@ -51,9 +51,7 @@ class MongoMemoryMirror:
         if not self.enabled:
             return False
         try:
-            # Only restore if local DB does not exist yet (fresh ephemeral dyno)
-            if db_path.exists() and db_path.stat().st_size > 8192:
-                return False
+            # ALWAYS restore from MongoDB cloud snapshot on boot (overrides any stale repo-committed .db file!)
             doc = self.db.kai_cloud_backup.find_one({"_id": "sqlite_snapshot_v1"})
             if not doc or not doc.get("data"):
                 return False
@@ -105,6 +103,26 @@ class MongoMemoryMirror:
             if len(compressed) > 14_500_000:
                 logger.warning("SQLite snapshot exceeds 14.5MB BSON safety cap (%d bytes).", len(compressed))
                 return False
+            # Count active rows so a blank/corrupt dyno DB can NEVER wipe a populated cloud backup
+            cur_users, cur_settings = 0, 0
+            try:
+                chk = sqlite3.connect(tmp_path)
+                try:
+                    cur_users = int(chk.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+                    cur_settings = int(chk.execute("SELECT COUNT(*) FROM bot_settings").fetchone()[0])
+                finally:
+                    chk.close()
+            except Exception:
+                pass
+            existing_meta = self.db.kai_cloud_backup.find_one(
+                {"_id": "sqlite_snapshot_v1"}, {"users_count": 1, "settings_count": 1}
+            )
+            if existing_meta:
+                prev_u = int(existing_meta.get("users_count") or 0)
+                prev_s = int(existing_meta.get("settings_count") or 0)
+                if cur_users == 0 and cur_settings == 0 and (prev_u > 0 or prev_s > 0):
+                    logger.warning("Blocked empty SQLite backup from overwriting populated MongoDB cloud snapshot.")
+                    return False
             self.db.kai_cloud_backup.update_one(
                 {"_id": "sqlite_snapshot_v1"},
                 {
@@ -112,6 +130,8 @@ class MongoMemoryMirror:
                         "data": wrap_bytes(compressed),
                         "raw_bytes": len(raw),
                         "compressed_bytes": len(compressed),
+                        "users_count": cur_users,
+                        "settings_count": cur_settings,
                         "updated_at": datetime.now(timezone.utc),
                     }
                 },
@@ -214,7 +234,7 @@ class Database:
 
     def _cloud_sync_loop(self) -> None:
         while True:
-            time.sleep(20)
+            time.sleep(10)
             try:
                 cur_m = self._current_db_mtime()
                 if self._dirty or cur_m > self._last_synced_mtime:
