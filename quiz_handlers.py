@@ -697,7 +697,7 @@ async def _dispatch_track_poll(update: Update, context: ContextTypes.DEFAULT_TYP
         poll_timer=chat_timer,
     )
     if not sent and chapter_query:
-        ai_qs = await generate_ai_questions(stream=stream, subject=subject if subject != "ALL" else "Biology", chapter=chapter_query, count=1)
+        ai_qs = await generate_ai_questions(stream=stream, subject=subject if subject != "ALL" else ("Physics" if str(stream).upper() == "JEE" else "Biology"), chapter=chapter_query, count=1)
         if ai_qs:
             q0 = ai_qs[0]
             engine.import_payload(__import__("json").dumps(ai_qs), filename=f"ai_{chapter_query[:12]}.json", added_by=user.id)
@@ -893,17 +893,52 @@ async def report_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     )
 
 
+def _stream_subject_keyboard(
+    stream: str,
+    cb_prefix: str,
+    back_cb: str,
+    label_suffix: str = "",
+    cb_suffix: str = "",
+    extra_rows: list[list] | None = None,
+) -> InlineKeyboardMarkup:
+    """Build strict exam-track subject buttons (NEET: Bio/Chem/Phy, JEE: Phy/Chem/Maths, BOTH: all 4)."""
+    st = (stream or "NEET").upper()
+    subjects = config.EXAM_STREAMS.get(st, config.EXAM_STREAMS["NEET"])
+    style_map = {
+        "Biology": "success",
+        "Chemistry": "primary",
+        "Physics": "primary",
+        "Mathematics": "success",
+    }
+    rows: list[list] = []
+    for i in range(0, len(subjects), 2):
+        chunk = subjects[i : i + 2]
+        rows.append([
+            styled_btn(
+                sc(f"{subj}{label_suffix}"),
+                callback_data=f"{cb_prefix}:{subj}{cb_suffix}",
+                style=style_map.get(subj, "primary"),
+            )
+            for subj in chunk
+        ])
+    if extra_rows:
+        rows.extend(extra_rows)
+    rows.append([styled_btn(sc("Back" if back_cb == "menu:home" else "Home"), callback_data=back_cb)])
+    return InlineKeyboardMarkup(rows)
+
+
 async def chapter_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await _check_access(update, context):
         return
-    kb = InlineKeyboardMarkup(
-        [
-            [styled_btn(sc("Biology"), callback_data="chap_subj:Biology", style="success"), styled_btn(sc("Chemistry"), callback_data="chap_subj:Chemistry", style="primary")],
-            [styled_btn(sc("Physics"), callback_data="chap_subj:Physics", style="primary"), styled_btn(sc("Mathematics"), callback_data="chap_subj:Mathematics", style="success")],
-            [styled_btn(sc("Home"), callback_data="menu:home")],
-        ]
+    user = update.effective_user
+    user_row = db.upsert_user(user.id, user.username or "", user.full_name) if user else {"stream": "NEET"}
+    stream = (user_row.get("stream") or "NEET").upper()
+    kb = _stream_subject_keyboard(stream, cb_prefix="chap_subj", back_cb="menu:home")
+    await update.effective_message.reply_text(
+        f"<b>{sc('CHAPTER PRACTICE')} • {sc(stream)}</b>\nSelect a subject:",
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
     )
-    await update.effective_message.reply_text(f"<b>{sc('CHAPTER PRACTICE')}</b>\nSelect a subject:", parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 async def autoquiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1564,7 +1599,11 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
         cfg = db.upsert_chat(chat.id, chat.title or str(chat.id), chat.type)
         parts = data.split(":")
         if parts[1] == "mode":
-            cfg = db.configure_auto_quiz(chat.id, stream=parts[2])
+            new_stream = parts[2].upper()
+            allowed = config.EXAM_STREAMS.get(new_stream, config.EXAM_STREAMS["BOTH"])
+            cur_subj = cfg.get("subject") or "ALL"
+            fixed_subj = cur_subj if (cur_subj == "ALL" or cur_subj in allowed) else "ALL"
+            cfg = db.configure_auto_quiz(chat.id, stream=new_stream, subject=fixed_subj)
         elif parts[1] == "toggle":
             target = parts[2]
             if target == "auto":
@@ -1587,7 +1626,8 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
                 nxt_t = t_order[(t_order.index(cur_t) + 1) % len(t_order)] if cur_t in t_order else 0
                 cfg = db.configure_auto_quiz(chat.id, poll_timer=nxt_t)
             elif parts[2] == "subject":
-                order = ["ALL", "Biology", "Chemistry", "Physics", "Mathematics"]
+                g_stream = (cfg.get("stream") or "BOTH").upper()
+                order = ["ALL"] + list(config.EXAM_STREAMS.get(g_stream, config.EXAM_STREAMS["BOTH"]))
                 cur = cfg.get("subject") or "ALL"
                 nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "ALL"
                 cfg = db.configure_auto_quiz(chat.id, subject=nxt)
@@ -1726,15 +1766,21 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if data == "act:mock_menu":
         await query.answer()
-        kb = InlineKeyboardMarkup(
-            [
-                [styled_btn(sc("Biology (10 Q)"), callback_data="start_mock:Biology:10", style="success"), styled_btn(sc("Chemistry (10 Q)"), callback_data="start_mock:Chemistry:10", style="primary")],
-                [styled_btn(sc("Physics (10 Q)"), callback_data="start_mock:Physics:10", style="primary"), styled_btn(sc("Maths JEE (10 Q)"), callback_data="start_mock:Mathematics:10", style="success")],
-                [styled_btn(sc("Full Mixed Mock (15 Q)"), callback_data="start_mock:ALL:15", style="primary")],
-                [styled_btn(sc("Back"), callback_data="menu:home")],
-            ]
+        stream = (user_row.get("stream") or "NEET").upper()
+        kb = _stream_subject_keyboard(
+            stream,
+            cb_prefix="start_mock",
+            back_cb="menu:home",
+            label_suffix=" (10 Q)",
+            cb_suffix=":10",
+            extra_rows=[[styled_btn(sc(f"Full {stream} Mock (15 Q)"), callback_data="start_mock:ALL:15", style="primary")]],
         )
-        await safe_edit_msg(query.message, f"<b>{sc('SELECT NTA MOCK TEST')}</b>\nScoring: +4 Correct · -1 Wrong · PDF Report included.", parse_mode=ParseMode.HTML, reply_markup=kb)
+        await safe_edit_msg(
+            query.message,
+            f"<b>{sc('SELECT NTA MOCK TEST')} • {sc(stream)}</b>\nScoring: +4 Correct · -1 Wrong · PDF Report included.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
         return
 
     if data.startswith("start_mock:"):
@@ -1782,14 +1828,14 @@ async def main_callback_router(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if data == "act:chapters":
         await query.answer()
-        kb = InlineKeyboardMarkup(
-            [
-                [styled_btn(sc("Biology"), callback_data="chap_subj:Biology", style="success"), styled_btn(sc("Chemistry"), callback_data="chap_subj:Chemistry", style="primary")],
-                [styled_btn(sc("Physics"), callback_data="chap_subj:Physics", style="primary"), styled_btn(sc("Mathematics"), callback_data="chap_subj:Mathematics", style="success")],
-                [styled_btn(sc("Back"), callback_data="menu:home")],
-            ]
+        stream = (user_row.get("stream") or "NEET").upper()
+        kb = _stream_subject_keyboard(stream, cb_prefix="chap_subj", back_cb="menu:home")
+        await safe_edit_msg(
+            query.message,
+            f"<b>{sc('CHAPTER PRACTICE')} • {sc(stream)}</b>\nChoose a subject:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
         )
-        await safe_edit_msg(query.message, f"<b>{sc('CHAPTER PRACTICE')}</b>\nChoose a subject:", parse_mode=ParseMode.HTML, reply_markup=kb)
         return
 
     if data.startswith("chap_subj:"):
@@ -2009,9 +2055,7 @@ async def text_message_router(update: Update, context: ContextTypes.DEFAULT_TYPE
         cnt = max(1, min(6, int(params.get("count") or 3)))
         stream = params.get("stream") or (db.get_user(user.id) or {}).get("stream", "NEET")
         if subj == "ALL":
-            subj = "JEE" if stream == "JEE" else "Biology"
-            if subj == "JEE":
-                subj = "Physics"
+            subj = "Physics" if str(stream).upper() == "JEE" else "Biology"
         exam = "JEE" if subj == "Mathematics" else ("NEET" if subj == "Biology" else (stream if stream in ("NEET", "JEE") else "NEET/JEE"))
         await _send_action(context.bot, chat.id, ChatAction.TYPING)
         qs = await generate_ai_questions(topic=topic, subject=subj, exam=exam, count=cnt)
