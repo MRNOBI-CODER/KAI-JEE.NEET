@@ -316,7 +316,7 @@ async def ask_ai(
     # Groq-first for instant (~0.4s) text responses; automatic fallback to Gemini & OpenAI
     if config.GROQ_API_KEYS:
         groq_models = []
-        for m_name in (config.GROQ_MODEL, "llama-3.3-70b-versatile", "meta-llama/llama-4-scout-17b-16e-instruct", "llama-3.1-8b-instant", "openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+        for m_name in (config.GROQ_MODEL, "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "meta-llama/llama-4-scout-17b-16e-instruct", "qwen/qwen3-32b"):
             if m_name and m_name not in groq_models:
                 groq_models.append(m_name)
         for g_model in groq_models:
@@ -363,7 +363,7 @@ async def ask_ai(
             res_g = await _call_openai_compat(
                 "https://api.groq.com/openai/v1",
                 config.GROQ_API_KEYS,
-                "openai/gpt-oss-20b",
+                "llama-3.1-8b-instant",
                 prompt,
                 system,
                 max_tokens=max_tokens,
