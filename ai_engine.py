@@ -149,7 +149,7 @@ async def _call_gemini(
                 parts.append({"file_data": {"mime_type": inline_mime, "file_uri": file_uri}})
             parts.append({"text": prompt})
             models_to_try = [config.GEMINI_MODEL]
-            for fb in ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
+            for fb in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
                 if fb not in models_to_try:
                     models_to_try.append(fb)
             for mdl in models_to_try:
@@ -316,7 +316,7 @@ async def ask_ai(
     # Groq-first for instant (~0.4s) text responses; automatic fallback to Gemini & OpenAI
     if config.GROQ_API_KEYS:
         groq_models = []
-        for m_name in (config.GROQ_MODEL, "llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+        for m_name in (config.GROQ_MODEL, "openai/gpt-oss-120b", "openai/gpt-oss-20b"):
             if m_name and m_name not in groq_models:
                 groq_models.append(m_name)
         for g_model in groq_models:
@@ -363,7 +363,7 @@ async def ask_ai(
             res_g = await _call_openai_compat(
                 "https://api.groq.com/openai/v1",
                 config.GROQ_API_KEYS,
-                "llama-3.1-8b-instant",
+                "openai/gpt-oss-20b",
                 prompt,
                 system,
                 max_tokens=max_tokens,
@@ -1068,7 +1068,7 @@ async def check_ai_providers() -> dict[str, str]:
             ok = False
             last_err = "Failed"
             async with httpx.AsyncClient(timeout=10) as client:
-                for mdl in [config.GEMINI_MODEL, "gemini-3.5-flash-lite", "gemini-2.5-flash"]:
+                for mdl in [config.GEMINI_MODEL, "gemini-3.8-flash", "gemini-3.5-flash-lite"]:
                     try:
                         url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={key}"
                         payload = {
