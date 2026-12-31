@@ -10,6 +10,7 @@ import uvicorn
 from telegram import BotCommand, Update
 from telegram.ext import (
     Application,
+    Defaults,
     CallbackQueryHandler,
     ChatJoinRequestHandler,
     ChatMemberHandler,
@@ -309,10 +310,29 @@ async def _sticker_or_gif_router(update: Update, context) -> None:
         await send_error_log(context.bot, "_sticker_or_gif_router", exc, chat_id=chat.id, user_id=user.id)
 
 
+_BENIGN_TG_ERRORS = (
+    "message to be replied not found",
+    "message is not modified",
+    "message to edit not found",
+    "message can't be deleted",
+    "query is too old",
+    "bot was blocked by the user",
+    "bot was kicked",
+    "user is deactivated",
+    "not enough rights to send",
+    "have no rights to send a message",
+    "chat not found",
+)
+
+
 async def _global_error_handler(update: object, context) -> None:
     """Catch ANY unhandled exception across KAI and report it cleanly to Logger Group / Owner DM."""
     exc = getattr(context, "error", None)
     if not exc:
+        return
+    err_low = str(exc).lower()
+    if any(tok in err_low for tok in _BENIGN_TG_ERRORS):
+        logger.debug("Ignored benign Telegram error: %s", exc)
         return
     logger.error("Unhandled Telegram exception: %s", exc, exc_info=exc)
     chat_id = None
@@ -379,6 +399,7 @@ def main() -> None:
     application = (
         Application.builder()
         .token(config.BOT_TOKEN)
+        .defaults(Defaults(allow_sending_without_reply=True))
         .post_init(_post_init)
         .post_shutdown(_post_shutdown)
         .build()
