@@ -149,7 +149,7 @@ async def _call_gemini(
                 parts.append({"file_data": {"mime_type": inline_mime, "file_uri": file_uri}})
             parts.append({"text": prompt})
             models_to_try = [config.GEMINI_MODEL]
-            for fb in ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
+            for fb in ("gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.8-flash"):
                 if fb not in models_to_try:
                     models_to_try.append(fb)
             for mdl in models_to_try:
@@ -205,6 +205,7 @@ async def _call_openai_compat(
 ) -> str | None:
     if not api_keys:
         return None
+    is_cerebras = "cerebras.ai" in base_url
     payload = {
         "model": model,
         "messages": [
@@ -212,7 +213,7 @@ async def _call_openai_compat(
             {"role": "user", "content": prompt},
         ],
         "temperature": temperature,
-        "max_tokens": max_tokens,
+        ("max_completion_tokens" if is_cerebras else "max_tokens"): max_tokens,
     }
     now = time.monotonic()
     async with httpx.AsyncClient(timeout=20) as client:
@@ -253,7 +254,7 @@ async def _call_groq_vision(
     b64 = base64.b64encode(image_bytes).decode("ascii")
     data_uri = f"data:{inline_mime or 'image/jpeg'};base64,{b64}"
     payload = {
-        "model": "meta-llama/llama-4-scout-17b-16e-instruct",
+        "model": "qwen/qwen3.8-27b",
         "messages": [
             {"role": "system", "content": system},
             {
@@ -313,10 +314,27 @@ async def ask_ai(
     max_tokens: int = 850,
     temperature: float = 0.55,
 ) -> str | None:
-    # Groq-first for instant (~0.4s) text responses; automatic fallback to Gemini & OpenAI
+    # Cerebras-first (qwen-3.8-27b has NO daily cap) -> Groq (zero OpenAI) -> Gemini (latest)
+    if config.CEREBRAS_API_KEYS:
+        cerebras_models = []
+        for c_name in (config.CEREBRAS_MODEL, "qwen-3.8-27b", "inkling-2-small"):
+            if c_name and c_name not in cerebras_models:
+                cerebras_models.append(c_name)
+        for c_model in cerebras_models:
+            res_c = await _call_openai_compat(
+                "https://api.cerebras.ai/v1",
+                config.CEREBRAS_API_KEYS,
+                c_model,
+                prompt,
+                system,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+            if res_c:
+                return scrub_leaks(res_c)
     if config.GROQ_API_KEYS:
         groq_models = []
-        for m_name in (config.GROQ_MODEL, "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "meta-llama/llama-4-scout-17b-16e-instruct", "qwen/qwen3-32b"):
+        for m_name in (config.GROQ_MODEL, "qwen/qwen3.8-27b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
             if m_name and m_name not in groq_models:
                 groq_models.append(m_name)
         for g_model in groq_models:
@@ -363,7 +381,7 @@ async def ask_ai(
             res_g = await _call_openai_compat(
                 "https://api.groq.com/openai/v1",
                 config.GROQ_API_KEYS,
-                "llama-3.1-8b-instant",
+                "qwen/qwen3.8-27b",
                 prompt,
                 system,
                 max_tokens=max_tokens,
@@ -1068,7 +1086,7 @@ async def check_ai_providers() -> dict[str, str]:
             ok = False
             last_err = "Failed"
             async with httpx.AsyncClient(timeout=10) as client:
-                for mdl in [config.GEMINI_MODEL, "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]:
+                for mdl in [config.GEMINI_MODEL, "gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.8-flash"]:
                     try:
                         url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={key}"
                         payload = {
