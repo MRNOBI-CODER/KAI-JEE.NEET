@@ -66,13 +66,19 @@ def _parse_keys(multi_env: str, single_env: str) -> list[str]:
 
 
 # Multi-Key Auto-Rotation Pools (inspired by OLIVIAA V8.3)
+CEREBRAS_API_KEYS: list[str] = _parse_keys("CEREBRAS_API_KEYS", "CEREBRAS_API_KEY")
+CEREBRAS_API_KEY: str = CEREBRAS_API_KEYS[0] if CEREBRAS_API_KEYS else ""
+CEREBRAS_MODEL: str = os.getenv("CEREBRAS_MODEL", "qwen-3.8-27b").strip() or "qwen-3.8-27b"
+
 GEMINI_API_KEYS: list[str] = _parse_keys("GEMINI_API_KEYS", "GEMINI_API_KEY")
 GEMINI_API_KEY: str = GEMINI_API_KEYS[0] if GEMINI_API_KEYS else ""
-GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+_RAW_GM = os.getenv("GEMINI_MODEL", "gemini-helium").strip()
+GEMINI_MODEL: str = "gemini-helium" if (not _RAW_GM or _RAW_GM.startswith(("gemini-2.5", "gemini-2.0", "gemini-1.5"))) else _RAW_GM
 
 GROQ_API_KEYS: list[str] = _parse_keys("GROQ_API_KEYS", "GROQ_API_KEY")
 GROQ_API_KEY: str = GROQ_API_KEYS[0] if GROQ_API_KEYS else ""
-GROQ_MODEL: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+_RAW_QM = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b").strip()
+GROQ_MODEL: str = "qwen/qwen3.8-27b" if (not _RAW_QM or "gpt-oss" in _RAW_QM) else _RAW_QM
 
 OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
