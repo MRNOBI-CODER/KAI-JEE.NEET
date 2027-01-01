@@ -207,6 +207,11 @@ def _home_keyboard(stream: str = "NEET") -> InlineKeyboardMarkup:
             styled_btn(sc("Commands"), callback_data="act:help"),
         ]
     )
+    rows.append(
+        [
+            styled_btn(f"✦ {sc('Developer')} ✦", url="https://t.me/EGOxCORE", style="primary"),
+        ]
+    )
     return InlineKeyboardMarkup(rows)
 
 
